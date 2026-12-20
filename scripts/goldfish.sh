@@ -161,7 +161,7 @@ input_names=()
 for f in "$@"; do
   [ -f "$f" ] || die "no input file $f"
   n=$(basename -- "$f")
-  printf '%s\n' "$n" | LC_ALL=C grep -qE '^[A-Za-z0-9][A-Za-z0-9_+.-]*$' ||
+  LC_ALL=C grep -qE '^[A-Za-z0-9][A-Za-z0-9_+.-]*$' <<<"$n" ||
     die "input file names use only letters, digits and _ + . - and start with a letter or digit: rename \"$n\""
   input_names+=("$n")
   input_srcs+=("$(abs "$f")")
@@ -198,7 +198,7 @@ unprovided=$(printf '%s\n' "$refs" | sed -n 's/^unprovided //p' | head -n 1)
 [ -n "$base" ] || ! grep -qxF -- '- the change: run `git diff HEAD~1 HEAD`' "$brief_src" ||
   die "the brief asks for the main diff, but no --base was given"
 while IFS= read -r n; do
-  [ "$n" = setup.log ] || printf '%s\n' "$refs" | grep -qxF -- "named $n" ||
+  [ "$n" = setup.log ] || grep -qxF -- "named $n" <<<"$refs" ||
     die "the brief does not name .goldfish-inputs/$n, which this run provides"
 done <<<"$provided"
 
