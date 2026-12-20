@@ -1,0 +1,32 @@
+name: test
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install shellcheck
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then brew install shellcheck; else sudo apt-get update && sudo apt-get install -y shellcheck; fi
+      - name: Lint
+        run: shellcheck -x scripts/*.sh tests/run.sh
+      - name: Test
+        run: bash tests/run.sh
+      - name: Test on the system bash
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p "$RUNNER_TEMP/system-bash"
+          ln -sf /bin/bash "$RUNNER_TEMP/system-bash/bash"
+          PATH="$RUNNER_TEMP/system-bash:$PATH" /bin/bash tests/run.sh
+      - name: Test with a space in the temporary folder
+        run: |
+          mkdir -p "$RUNNER_TEMP/with space"
+          TMPDIR="$RUNNER_TEMP/with space" bash tests/run.sh
