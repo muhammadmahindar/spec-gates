@@ -47,6 +47,13 @@ def fail(message):
     sys.exit("brief.py: " + message)
 
 
+def utf8_text(arg):
+    try:
+        return os.fsencode(arg).decode("utf-8")
+    except UnicodeDecodeError:
+        raise argparse.ArgumentTypeError("not UTF-8 text")
+
+
 def fenced_block(text, after):
     start = text.find(after)
     if start < 0:
@@ -208,14 +215,14 @@ def main():
     ap.add_argument("--original-lens")
     ap.add_argument("--main-diff", action="store_true")
     ap.add_argument("--review", action="append", default=[])
-    ap.add_argument("--review-text", action="append", default=[])
+    ap.add_argument("--review-text", action="append", default=[], type=utf8_text)
     ap.add_argument("--input", action="append", default=[])
     ap.add_argument("--diff", action="append", default=[])
     ap.add_argument("--fix-diff")
     ap.add_argument("--chain", action="store_true")
     ap.add_argument("--snapshot")
     ap.add_argument("--also", action="append", default=[])
-    ap.add_argument("--also-text", action="append", default=[])
+    ap.add_argument("--also-text", action="append", default=[], type=utf8_text)
     ap.add_argument("--also-input", action="append", default=[])
     ap.add_argument("--template", action="append", default=[])
     ap.add_argument("--findings")

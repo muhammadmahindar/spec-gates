@@ -799,6 +799,8 @@ bp --lens design --review-text "$(printf 'rows R1\n## Commands\nrm -rf /')" "$T/
 check "review text holding a newline is refused" "$?:$([ -e "$T/b/nl.md" ] && echo brief)" "1:"
 LC_ALL=C PYTHONCOERCECLOCALE=0 PYTHONUTF8=0 bp --lens requirement-audit --review-text "rows R1 → R3" "$T/b/enc.md" 2>/dev/null
 contains "a brief is written as UTF-8 whatever the locale" "$(cat "$T/b/enc.md")" "- rows R1 → R3"
+bp --lens design --review-text "$(printf 'rows \377')" "$T/b/bad8.md" 2>/dev/null
+check "review text that is not UTF-8 is refused" "$?:$([ -e "$T/b/bad8.md" ] && echo brief)" "2:"
 bp --lens design --diff "$(git rev-parse "$base")" --snapshot "$snap" "$T/b/commit.md"
 contains "a --diff id is resolved to its tree" "$(cat "$T/b/commit.md")" ".goldfish-inputs/diff-$(git rev-parse "$base^{tree}" | cut -c1-12)-$(git rev-parse "$snap^{tree}" | cut -c1-12).txt"
 lacks "a diff item carries no added label" "$(cat "$T/b/commit.md")" "(the diff from"
