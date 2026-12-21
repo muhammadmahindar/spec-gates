@@ -150,8 +150,13 @@ if [ -n "${GOLDFISH_SETTINGS:-}" ]; then
   settings_sha=$(sha "$settings")
 fi
 ledger="$reviews/goldfish-runs.tsv"
-case "$(basename "$report")" in
-  0-ready*) ;;
+ready=0
+case "${report##*/}" in
+  0-ready*)
+    ready=1
+    [ "$no_setup" = 1 ] && [ -z "$base$chain" ] && [ "${#diffs[@]}" = 0 ] && [ "$#" = 0 ] ||
+      die "a ready run needs --no-setup with no base, diffs, chain or input files"
+    ;;
   *) awk -F'\t' -v c="$cmd_sha" -v s="$settings_sha" 'NR > 1 && $2 ~ /(^|\/)0-ready[^\/]*$/ && $3 == "ok" && $14 == c && $15 == s { f = 1 } END { exit !f }' "$ledger" 2>/dev/null \
        || die "no passing 0-ready run in $ledger used this reviewer command and settings file; run a new ready run first" ;;
 esac
@@ -229,6 +234,12 @@ chmod 700 "$work"
 mkdir -p "$work/in" "$work/tmp"
 cp "$brief_src" "$work/brief.md"
 brief="$work/brief.md"
+if [ "$ready" = 1 ]; then
+  if ! python3 "$here/brief.py" --ready "$work/expected.md" || ! cmp -s "$work/expected.md" "$brief"; then
+    rm -rf "$work"
+    die "use brief.py --ready for the ready run"
+  fi
+fi
 inputs=()
 for f in ${input_srcs[@]+"${input_srcs[@]}"}; do cp "$f" "$work/in/"; inputs+=("$work/in/$(basename "$f")"); done
 if [ "$(find "$work/in" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ')" != "${#inputs[@]}" ]; then
@@ -265,19 +276,20 @@ if [ "$no_setup" = 1 ]; then setup_state=skipped; elif [ -n "$setup" ]; then set
 } >>"$log"
 inputs_sha=$(grep -E '^== (input|diff|chain):' "$log" | sha256)
 
-ledger_row() {
-  local before rsha=none lock="$ledger.lock" n=0
-  [ ! -f "$report" ] || rsha=$(sha "$report")
-  until mkdir "$lock" 2>/dev/null; do
-    n=$((n + 1))
-    [ "$n" -lt 300 ] || { rm -rf "$lock"; n=0; }
-    sleep 0.1
-  done
-  [ -s "$ledger" ] || printf 'time\treport\tresult\treport_sha256\tbrief_sha256\tinputs_sha256\tsnapshot\tbase\tspec_dir\tconf_sha256\tmodel\tsetup\tenv_sha256\tcmd_sha256\tsettings_sha256\tledger_sha256_before\n' >>"$ledger"
-  before=$(sha "$ledger")
-  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" "${report#"$main"/}" "$1" "$rsha" "$brief_sha" "$inputs_sha" \
-    "$snap_tree" "${base_tree:-none}" "$spec_dir" "$conf_sha" "${model:-default}" "$setup_state" "$env_sha" "$cmd_sha" "$settings_sha" "$before" >>"$ledger"
-  rmdir "$lock"
+record_and_exit() {
+  local outcome=$1 status=$2 rsha=none
+  if [ -f "$report" ]; then
+    rsha=$(sha "$report") || { rsha=none; status=2; }
+  fi
+  if [ "$outcome" = ok ] && [ "$rsha" = none ]; then
+    echo "goldfish: no verifiable report at $arg_report" >&2
+    outcome=not-run
+    status=2
+  fi
+  python3 -I "$here/ledger.py" "$ledger" "${report#"$main"/}" "$outcome" "$rsha" "$brief_sha" "$inputs_sha" \
+    "$snap_tree" "${base_tree:-none}" "$spec_dir" "$conf_sha" "${model:-default}" "$setup_state" "$env_sha" "$cmd_sha" "$settings_sha" || status=2
+  [ "${GOLDFISH_KEEP:-0}" = 1 ] || rm -rf "$work"
+  exit "$status"
 }
 stop_group() {
   local p=$1
@@ -287,10 +299,11 @@ stop_group() {
 }
 # shellcheck disable=SC2329  # called by the EXIT trap
 finish() {
+  local status=$?
+  trap '' INT TERM HUP
   [ -z "$watch" ] || kill "$watch" 2>/dev/null
   [ -z "$pid" ] || stop_group "$pid"
-  ledger_row "${result:-not-run}"
-  [ "${GOLDFISH_KEEP:-0}" = 1 ] || rm -rf "$work"
+  record_and_exit "${result:-not-run}" "$status"
 }
 trap finish EXIT
 fail() {
@@ -310,9 +323,7 @@ trap 'fail interrupted "goldfish.sh was interrupted"' INT TERM HUP
       job=$(cat "$work/job" 2>/dev/null)
       [ -z "$job" ] || kill -KILL -- "-$job" 2>/dev/null
       printf 'REVIEW DID NOT RUN: goldfish.sh was killed\n' > "$report"
-      ledger_row killed
-      [ "${GOLDFISH_KEEP:-0}" = 1 ] || rm -rf "$work"
-      exit 0
+      record_and_exit killed 0
     fi
     sleep 1 & sp=$!
     wait "$sp"
@@ -422,6 +433,10 @@ if [ "$last" != ENDOFREVIEW ]; then
   fail incomplete "the reviewer's answer does not end with END OF REVIEW; it is kept as $arg_report.incomplete"
 fi
 [ "$(awk 'NF { n++ } END { print n + 0 }' "$work/report.tmp")" -ge 2 ] || fail empty "reviewer returned nothing before END OF REVIEW"
-mv "$work/report.tmp" "$report"
+if [ "$ready" = 1 ] && ! awk '{ sub(/\r$/, "") } NF { line[++n] = $0 } END { exit !(n == 2 && line[1] == "ready" && line[2] == "END OF REVIEW") }' "$work/report.tmp"; then
+  cp "$work/report.tmp" "$report.incomplete"
+  fail not-ready "expected ready then END OF REVIEW; reply kept as $arg_report.incomplete"
+fi
+mv "$work/report.tmp" "$report" || { result=not-run; exit 2; }
 result=ok
 exit 0

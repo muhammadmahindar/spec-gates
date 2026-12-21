@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased
+
+### Workflow
+
+- New local, test-first changes use a resumable engine. It renders the spec, plan, tasks and test plan, records failing and passing checks in disposable copies, rechecks fixes and assembles the final proof. `verify` only exits successfully for an intact `VERIFIED` result.
+- Use small changes with supervision. Medium and large workflows are experimental. They split the same review areas across more readers and require named release checks at build and audit. Existing manual changes continue with the [legacy workflow](references/legacy.md).
+- Check case-to-task proof assignments before planning review. Both the audit and final record now list every task that owns a requirement.
+- Planning saves checkpoints automatically on medium and large changes. `--batch N` remains a hard per-call limit on new launches, including retries. A checkpoint grants neither permission to edit nor a passing result.
+
+### Review integrity
+
+- Bind approvals to the exact policy and reviewed inputs, including ignored files. Refuse changed confirmation artifacts, unchanged fixes and cycles through previously rejected inputs. Keep stopped designs pinned.
+- Require a positive readiness reply, retain adverse evidence across a malformed review retry and have a separate reviewer check new mutation claims.
+- Lock the review ledger during each append. Propagate write failures, keep interruption records and prevent late signals from replacing a hashed report. Reviewers still run concurrently.
+
+### Evaluation
+
+- Add [synthetic cross-project evaluations](evals/README.md) and offline CI checks. Native failure reports distinguish behavioral assertion failures from setup, load and runtime errors.
+- Add an opt-in [quality profile](evals/README.md#quality-trials) with two clean rounds at ordinary gates, finite wall, activity and launch limits, cancellation of active project checks and independent closing verification. The standard benchmark keeps its original time and launch defaults.
+- Publish separate [small live results](evals/engine-results.md), [larger live results](evals/scale-results.md), [planning follow-up](evals/planning-results.md) and [offline quality controls](evals/quality-results.md).
+
 ## 0.1.0 - 2026-12-20
 
 First version.

@@ -1,0 +1,5 @@
+# Workspace
+
+Native ESM packages and two app consumers, no dependencies. Node 24. All imports are relative and need no install or build. Do not edit manifests, other packages, shared test files or apps. No installs, comments, commits, external data, release, doc updates or services. Only modify packages/duration/index.mjs with test/duration.test.mjs in the first task, then packages/session/index.mjs with test/session.test.mjs in the next. The targeted test files are empty placeholders. Add a bare throwing export only if needed to load failing tests. Test the first task through duration and the second through session, apps/web and apps/export. The workspace smoke suite covers every other package. Do not inspect unrelated packages one by one; the manifests and test/workspace.test.mjs describe their graph.
+
+Version: node --version. Run the whole workspace with node --test test/*.test.mjs, including for every task. All suites are parallel-safe in separate copies. Use named proof commands for the duration test, both transitive app consumers and workspace regression. No other project tooling.

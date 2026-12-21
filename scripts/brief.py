@@ -263,6 +263,12 @@ def main():
             fail("no lens named %r; lenses: %s" % (n, ", ".join(sorted(known))))
     if len(set(names + originals)) != len(names + originals):
         fail("a lens is named twice")
+    if "claim-check" in names:
+        if (names != ["claim-check"] or not a.main_diff or a.diff or a.chain or a.also_input
+                or len(a.input) != 1 or not os.path.basename(a.input[0]).endswith("-mutation-claims.md")):
+            fail("claim-check needs its own reviewer, --main-diff and one supplemental *-mutation-claims.md --input")
+    if "claim-check" in originals and originals != ["claim-check"]:
+        fail("a claim-check re-check cannot include discovery lenses")
     if "verify" in names and names != ["verify"]:
         fail("a verifier brief has the verify lens alone")
     if "fix-recheck" in originals or "verify" in originals:
