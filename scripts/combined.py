@@ -135,6 +135,10 @@ def run(args):
                 return attempts
             if result.returncode != 1 or not report.read_bytes().startswith(b'REVIEW DID NOT RUN'):
                 break
+            if report.read_bytes().startswith(b'REVIEW DID NOT RUN: native session stopped'):
+                raise RuntimeError('native session stopped; no fallback')
+            if report.read_bytes().startswith(b'REVIEW DID NOT RUN: Claude subscription required'):
+                raise RuntimeError('Claude subscription required; stop and check the sign-in')
         raise RuntimeError(f'stop: {role} did not run; inspect {report}')
 
     def review(group, fix):

@@ -4,6 +4,9 @@
 
 ### Workflow
 
+- The installed skill uses fresh, non-fork agents in the current Claude Code subscription session. No separate login, launcher, API key or post-install command. The local engine still prepares each disposable Git copy, checks its receipt and enforces owner decisions and timeouts. Use the same revision throughout a change.
+- Opt-in headless benchmark runs check for a saved Claude subscription before each prompt. They are separate from native skill usage.
+
 - New local, test-first changes use a resumable engine. It renders the spec, plan, tasks and test plan, records failing and passing checks in disposable copies, rechecks fixes and assembles the final proof. `verify` only exits successfully for an intact `VERIFIED` result.
 - Use small changes with supervision. Medium and large workflows are experimental. They split the same review areas across more readers and require named release checks at build and audit. Existing manual changes continue with the [legacy workflow](references/legacy.md).
 - Check case-to-task proof assignments before planning review. Both the audit and final record now list every task that owns a requirement.

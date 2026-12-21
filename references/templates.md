@@ -60,8 +60,8 @@ Retaken from: none | <previous baseline snapshot>, after <the Commands or toolin
 
 Read by goldfish.sh from the reviewed snapshot. KEY=value lines and blank lines; goldfish.sh refuses other keys and comment lines (engineering-standards section 9).
 - `SETUP`: the command that makes a reviewer's copy self-contained and runnable offline, never a symlink into the main tree.
-- `ENV`: extra environment variables setup and reviewers need, by name, space-separated. Never `VIRTUAL_ENV`, and never a variable goldfish.sh already passes or sets (PATH, TMPDIR, HOME, GOLDFISH_MAIN, user, shell, terminal, locale, time zone, proxy, certificate, auth and provider variables): goldfish.sh refuses those.
-- `MODEL`: the reviewer model; leave it empty for the default.
+- `ENV`: extra local variables for setup in the disposable copy, by name, space-separated. A native agent runs tools through its host, not in the launcher's environment. Do not list `VIRTUAL_ENV`, launcher variables, proxies, auth or provider settings.
+- `MODEL`: leave empty. Native reviewers inherit the session's model.
 - `TIMEOUT`: seconds for setup and review together, sized by engineering-standards section 10.
 
 ```
@@ -79,8 +79,8 @@ TIMEOUT=3600
 Size: S | M | L      Decide: mixed | user | auto      Max rounds: <n>      Clean rounds: <spec, plan and combined n; others n>
 Current step: <0-5>   Current task: <T<n> or ->   Gate round: <n>
 Start snapshot: <taken at the start of step 0>
-Reviewer: <command and settings file, with the sha256 values from the 0-ready ledger row>
-Later ready runs: none | <0-ready-<k>: why the command or settings changed — approved by the user on <date>>
+Reviewer: <review launcher and native handoff script, with the sha256 values from the 0-ready ledger row>
+Later ready runs: none | <0-ready-<k>: why the command or policy changed — approved by the user on <date>>
 Reviewer runs: <rows in reviews/goldfish-runs.tsv, header excluded>
 Approved snapshot: <the last passing reviewed snapshot, at gate close>
 Result so far: in progress | STOPPED (<reason>) | VERIFIED | PARTIAL | FAILED
