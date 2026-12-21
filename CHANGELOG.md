@@ -4,7 +4,7 @@
 
 ### Workflow
 
-- The installed skill uses fresh, non-fork agents in the current Claude Code subscription session. No separate login, launcher, API key or post-install command. The local engine still prepares each disposable Git copy, checks its receipt and enforces owner decisions and timeouts. Use the same revision throughout a change.
+- The installed skill now uses fresh, non-fork agents in the current Claude Code session regardless of provider. Subscription, gateway and direct API sessions use their existing routing and billing. No separate login, launcher, API key or post-install command. The local engine still prepares each disposable Git copy, checks its receipt and enforces owner decisions and timeouts. Use the same revision throughout a change.
 - Opt-in headless benchmark runs check for a saved Claude subscription before each prompt. They are separate from native skill usage.
 
 - New local, test-first changes use a resumable engine. It renders the spec, plan, tasks and test plan, records failing and passing checks in disposable copies, rechecks fixes and assembles the final proof. `verify` only exits successfully for an intact `VERIFIED` result.

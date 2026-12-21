@@ -7,6 +7,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from test_engine import DESIGN, PROJECT, REQUEST, STUB
 
@@ -129,15 +130,14 @@ class Session(unittest.TestCase):
         self.assertFalse(list(self.root.glob('goldfish.*')))
         self.assertFalse((self.root / 'external').exists())
 
-    def test_non_subscription_route_stops_without_submitting_work(self):
-        for name in ('ANTHROPIC_API_KEY', 'ANTHROPIC_BASE_URL', 'CLAUDE_CODE_USE_VERTEX'):
-            with self.subTest(override=name):
-                self.env[name] = '1'
-                message = self.driver_call('init', 'signed', '--request', REQUEST, ok=False)
-                self.assertIn('subscription', message)
-                self.assertFalse(self.folder.exists())
-                self.assertFalse((self.root / 'external').exists())
-                del self.env[name]
+    def test_host_routes_use_native_review_without_a_cli(self):
+        for name in ('ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_PROFILE',
+                     'ANTHROPIC_FEDERATION_RULE_ID', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_ANTHROPIC_AWS',
+                     'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY'):
+            with self.subTest(route=name), patch.dict(self.env, {name: '1'}):
+                before = len(self.jobs)
+                self.assertIn('ready', self.step('init', 'signed', '--request', REQUEST))
+                self.assertEqual(len(self.jobs), before + 1)
 
     def test_one_shot_handoffs_and_stopped_reviewer(self):
         started = self.start('init', 'signed', '--request', REQUEST)
@@ -178,14 +178,25 @@ class Session(unittest.TestCase):
         self.assertIn('RED T1', self.step('run', '001-signed'))
         self.assertEqual(len(self.jobs), 12)
 
-    def test_native_owner_stop_and_no_relaunch(self):
+    def test_gateway_keeps_host_settings_out_of_reviews_and_requires_approval(self):
+        route = 'https://review-route.invalid'
+        self.env.update(ANTHROPIC_BASE_URL=route, ANTHROPIC_AUTH_TOKEN='fixture', CLAUDE_CONFIG_DIR=str(self.root / 'host'))
         self.step('init', 'signed', '--request', REQUEST)
-        (self.folder.parent / 'project.json').write_text(json.dumps(PROJECT))
+        setup = 'test -z "${ANTHROPIC_BASE_URL-}${ANTHROPIC_AUTH_TOKEN-}${CLAUDE_CONFIG_DIR-}"'
+        (self.folder.parent / 'project.json').write_text(json.dumps(dict(PROJECT, setup=setup)))
         message = self.step('run', '001-signed')
         self.assertIn('APPROVAL', message)
         self.assertIn('APPROVAL', self.step('run', '001-signed'))
         self.assertEqual(len(self.jobs), 2)
         self.driver_call('verify', '001-signed', ok=False)
+        decision = message.split('APPROVAL ')[-1].split(':')[0]
+        self.assertIn('design.json', self.driver_call('approve', '001-signed', '--for', decision, '--answer', 'yes'))
+        self.assertFalse((self.root / 'external').exists())
+        for path in self.records.iterdir():
+            self.assertNotIn(route.encode(), path.read_bytes())
+        log = (self.records / '0-ready-report.md.log').read_text()
+        for name in ('ANTHROPIC_BASE_URL', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CONFIG_DIR'):
+            self.assertNotIn(name, log)
 
     def test_fix_gets_a_second_blind_round_and_targeted_recheck(self):
         self.step('init', 'signed', '--request', REQUEST, '--decide', 'auto', '--jobs', '2')
@@ -231,8 +242,12 @@ class Session(unittest.TestCase):
         self.assertFalse((self.root / 'external').exists())
 
     def test_abort_cannot_become_a_pass_or_fall_back(self):
+        self.env['ANTHROPIC_BASE_URL'] = 'https://review-route.invalid'
         p = self.start('init', 'signed', '--request', REQUEST)
-        job, = self.next_jobs(p)
+        jobs = self.next_jobs(p)
+        self.assertEqual(len(jobs), 1)
+        job, = jobs
+        self.assertNotIn(self.env['ANTHROPIC_BASE_URL'], json.dumps(job))
         self.driver_call('abort')
         p.communicate(timeout=15)
         self.assertNotEqual(p.returncode, 0)

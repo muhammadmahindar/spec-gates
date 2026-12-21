@@ -14,9 +14,6 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 QUEUE = 'SPEC_GATES_NATIVE_QUEUE'
-ROUTES = ('ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_PROFILE',
-          'ANTHROPIC_FEDERATION_RULE_ID', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_ANTHROPIC_AWS',
-          'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY')
 
 
 def publish(path, data):
@@ -141,8 +138,6 @@ def run(args):
         command = [HERE / 'goldfish.sh', *args[1:]]
     else:
         raise ValueError('expected init, run, approve, status, verify, next, abort, combined or goldfish')
-    if mode not in ('status', 'verify') and any(os.environ.get(k) for k in ROUTES):
-        raise ValueError('Claude subscription session required; explicit API or provider routing detected. No review started.')
     control = inbox()
     fd = os.open(control, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, 'r+', encoding='ascii') as lock:
@@ -155,7 +150,7 @@ def run(args):
             lock.truncate(0)
             lock.write(Path(tmp).name + '\n' + host())
             lock.flush()
-            env = {k: v for k, v in os.environ.items() if not k.startswith('GOLDFISH_')}
+            env = {k: v for k, v in os.environ.items() if not k.startswith(('GOLDFISH_', 'CLAUDE_', 'CLAUDECODE', 'ANTHROPIC_'))}
             env[QUEUE] = tmp
             env['SPEC_GATES_CANCEL_FILE'] = str(Path(tmp) / 'abort')
             return subprocess.run(command, env=env).returncode
