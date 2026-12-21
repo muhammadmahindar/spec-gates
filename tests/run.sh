@@ -74,6 +74,9 @@ case "\$mode" in
   chain) cat .goldfish-inputs/chain.txt ;;
   perm) ls -ld .. | cut -c1-10 ;;
   brief) cat .brief-seen ;;
+  ready) printf '%s' ready ;;
+  notready) printf '%s' 'Not ready' ;;
+  extra) echo ready; printf '%s' 'No tools available' ;;
   parentcwd) lsof -a -p "\$PPID" -d cwd -Fn | sed -n 's/^n//p' ;;
   leftover) sleep 300 >/dev/null 2>&1 & echo \$! > "$T/child.pid"; echo report ;;
   orphan) sleep 300 & echo \$! > "$T/child.pid"; sleep 60 ;;
@@ -273,8 +276,27 @@ mkdir -p d1 d2 && echo one > d1/out.txt && echo two > d2/out.txt
 mode brief
 gf $R/r-brief.md $R/first.md "$snap" 2>/dev/null
 check "a review before any ready run is refused" "$?:$([ -e $R/first.md ] && echo report)" "2:"
-gf --no-setup $R/r-brief.md $R/0-ready-report.md "$snap" >/dev/null 2>&1
+python3 "$S/brief.py" --ready $R/0-ready-brief.md
+mode ready
+gf $R/0-ready-brief.md $R/0-ready-setup.md "$snap" >/dev/null 2>&1
+check "a ready call has to skip setup" "$?" "2"
+gf --no-setup --base "$base" $R/0-ready-brief.md $R/0-ready-base.md "$snap" >/dev/null 2>&1
+check "a ready call has no base" "$?" "2"
+gf --no-setup $R/r-brief.md $R/0-ready-other.md "$snap" >/dev/null 2>&1
+check "a ready call uses only the ready brief" "$?" "2"
+mode notready
+gf --no-setup $R/0-ready-brief.md $R/0-ready-bad.md "$snap" >/dev/null 2>&1
+check "a complete but negative readiness answer fails" "$?:$(last_row $R/0-ready-bad.md 3)" "1:not-ready"
+check "a bad ready answer is kept for diagnosis" "$(< $R/0-ready-bad.md.incomplete)" "$(printf 'Not ready\nEND OF REVIEW')"
+mode extra
+gf --no-setup $R/0-ready-brief.md $R/0-ready-extra.md "$snap" >/dev/null 2>&1
+check "ready with extra text does not count" "$?:$(last_row $R/0-ready-extra.md 3)" "1:not-ready"
+gf $R/r-brief.md $R/after-bad-ready.md "$snap" >/dev/null 2>&1
+check "a failed handshake cannot unlock the next gate" "$?" "2"
+mode ready
+gf --no-setup $R/0-ready-brief.md $R/0-ready-report.md "$snap" >/dev/null 2>&1
 check "a ready run needs no earlier ready run" "$(last_row $R/0-ready-report.md 3)" "ok"
+mode brief
 gf $R/r-brief.md $R/r-report.md "$snap" >/dev/null 2>&1
 check "relative brief and report paths work" "$(body $R/r-report.md)" "the brief"
 gf $R/r-brief.md $R/r-report.md "$snap" 2>/dev/null
@@ -290,7 +312,7 @@ check "a report outside SPEC_DIR is refused, so a wrong SPEC_DIR cannot leak rev
 rmdir src
 check "the ledger starts with a header" "$(head -n 1 $R/goldfish-runs.tsv | cut -f1,3,6,7,16)" "$(printf 'time\tresult\tinputs_sha256\tsnapshot\tledger_sha256_before')"
 check "the ledger records the report, result, resolved snapshot, base and specs folder" "$(last_row $R/0-ready-report.md 2,3,7,8,9)" "$(printf '%s\tok\t%s\tnone\tspecs' $R/0-ready-report.md "$snap")"
-check "the ledger records the brief's sha256" "$(last_row $R/0-ready-report.md 5)" "$(sha $R/r-brief.md)"
+check "the ledger records the brief's sha256" "$(last_row $R/0-ready-report.md 5)" "$(sha $R/0-ready-brief.md)"
 check "the ledger records the command's sha256" "$(last_row $R/0-ready-report.md 14)" "$(sha "$T/stub.sh")"
 gf $R/r-brief.md $R/head.md HEAD >/dev/null 2>&1
 check "a commit name is logged as its tree" "$(last_row $R/head.md 7)" "$(git rev-parse 'HEAD^{tree}')"
@@ -504,8 +526,8 @@ mode args
 echo '{}' > "$T/settings.json"
 GOLDFISH_SETTINGS="$T/settings.json" gf $R/r-brief.md $R/args0.md "$snap" 2>/dev/null
 check "a new settings file needs its own ready run" "$?" "2"
-mode brief
-GOLDFISH_SETTINGS="$T/settings.json" gf $R/r-brief.md $R/0-ready-settings.md "$snap" >/dev/null 2>&1
+mode ready
+GOLDFISH_SETTINGS="$T/settings.json" gf --no-setup $R/0-ready-brief.md $R/0-ready-settings.md "$snap" >/dev/null 2>&1
 mode args
 c=$(conf_snap 'MODEL=m1')
 GOLDFISH_SETTINGS="$T/settings.json" gf $R/r-brief.md $R/args.md "$c" >/dev/null 2>&1
@@ -637,9 +659,21 @@ snap=$("$S/snap.sh" put "$snap" specs/RULES.md specs/RULES.md)
 mkdir -p "$T/b"
 echo "| ID | Acted on |" > "$T/b/gate.md"
 echo "raw report" > "$T/b/raw.md"
+printf 'M1: exact edit and justification\n' > "$T/b/4b-T1-r1-mutation-claims.md"
+bp --lens claim-check --main-diff --input "$T/b/raw.md" "$T/b/not-claims.md" 2>/dev/null
+check "a claim check cannot read a discovery report instead of claims" "$?" "1"
+bp --lens claim-check --main-diff --input "$T/b/4b-T1-r1-mutation-claims.md" --also-input "$T/b/raw.md" "$T/b/claim-history.md" 2>/dev/null
+check "a claim check does not get earlier reports as context" "$?" "1"
+bp --lens claim-check --main-diff "$T/b/missing-claims.md" 2>/dev/null
+check "a claim check needs its claims file" "$?" "1"
+bp --lens claim-check --input "$T/b/4b-T1-r1-mutation-claims.md" "$T/b/no-claim-diff.md" 2>/dev/null
+check "a claim check needs the task diff" "$?" "1"
+bp --lens claim-check,tests-and-mutation --main-diff --input "$T/b/4b-T1-r1-mutation-claims.md" "$T/b/not-independent.md" 2>/dev/null
+check "a claim check cannot be its own discovery reviewer" "$?" "1"
 n=0; broken=
 while IFS= read -r l; do
   case $l in
+    claim-check) extra=(--input "$T/b/4b-T1-r1-mutation-claims.md") ;;
     fix-recheck) extra=(--original-lens tests-and-mutation --findings "$T/b/gate.md" --original-report "$T/b/raw.md" --fix-diff "$base..$snap") ;;
     done-tasks) extra=(--chain) ;;
     verify) extra=(--findings "$T/b/gate.md") ;;

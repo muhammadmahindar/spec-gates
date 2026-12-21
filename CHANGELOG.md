@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+- Extend the offline engine to medium and large changes. Every task in those sizes names release checks, run independently during build and again during the final audit. The review size determines how the same lenses are split across independent readers.
+- `engine.py run --batch N` can checkpoint long rounds after N new launches, without dropping completed reports or granting a pass. Only the assigned reviewers receive mutation-inventory instructions. Speculative planning observations can be preserved alongside a blocking finding, never used to approve a gate.
+- Add multi-file acceptance fixtures for a workspace, reversible SQLite migration, offline infrastructure plans and a three-process delivery pipeline. The grader checks all required final reviewers and the hash of the final record.
+
+- New small test-first changes use a local, resumable state machine. It validates the design and task graph, reuses eligible baseline evidence, records exact commands and mutations in disposable copies, runs the reviewer and fix loops and blocks completion without a matching done-record review. Larger and in-flight changes retain the previous protocol.
+- Approval decisions are scoped to a pending question and reviewed state. Reused rules still receive a fresh rules gate; a changed policy needs a new owner decision. `verify` checks the final files and receipt chain and returns success only for VERIFIED.
+- Two additional native holdouts exercise Go labels and TypeScript event ordering, with independent hidden tests and behavioral mutants.
+
+- Small planning rounds use four compact templates. `scripts/combined.py` takes one snapshot, builds the fixed briefs, schedules isolated reviews and paraphrase checks with a concurrency cap, and indexes their reports. Decisions and close checks stay outside the runner.
+- A new potential equivalent or permitted survivor still blocks a build, but a separate reviewer can replay it and assess a supplemental claim in the same open round. Actual findings, changed evidence and fixes still need full re-review.
+- The manual procedure now specifies the coverage floor, clean control, raw evidence and how to handle invalid runs. The whole-build grader reports time to a reviewed failing snapshot and to the review backing a recorded final PASS.
+
+- The ready check requires the generated brief, no setup or additional inputs, and a positive two-line reply. A refusal with the completion marker no longer unlocks reviews.
+- The requirement audit separates behavior verdicts from test gaps. An empty audit diff and blank result cells are expected. An incomplete report gets one retry on the same inputs without discarding its valid rows.
+- Manual mutation testing records a reproducible procedure and actual output. Verify fresh execution, and reconcile reviewer-discovered survivors before the build closes.
+- Optional local evaluations cover routing, paired audits and whole builds with independent Python, TypeScript and Go cases. See [the protocol](evals/README.md) and [observations](evals/build-results.md).
+
 ## 0.1.0 - 2026-12-20
 
 First version.

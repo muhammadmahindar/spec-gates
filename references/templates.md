@@ -25,6 +25,7 @@ Version: 1.0.0   Ratified: <YYYY-MM-DD>   Last amended: <YYYY-MM-DD>
 
 ## Commands
 > Copied into every reviewer brief. Use the project's real commands. Write "none" when the project has none, and "manual" for mutation testing done by hand. Commands that take the changed files read them on stdin, one path per line, and filter and join them themselves (engineering-standards section 10).
+> Before the baseline, establish one way to run fresh tests and use it consistently in the full, task, single and mutation commands. If an edit can hit a stale build, use a clean output/cache location or the toolchain's rebuild option. Disabling cache writes does not guarantee fresh reads.
 - Build: `<command>`
 - Format check: `<command>`
 - Lint: `<command>`
@@ -37,6 +38,9 @@ Version: 1.0.0   Ratified: <YYYY-MM-DD>   Last amended: <YYYY-MM-DD>
 - Dependency audit: `<command>` (run by the main agent; reviewers read its saved output)
 - Suites safe to run in parallel: yes | no (<why: fixed port, shared container, test database>)
 - Scratch setup, extra variables, reviewer model and timeout: see goldfish.conf
+> Manual mutation only: keep the following procedure, filling its two slots with this project's paths and exact test command. Omit it when using a mutation tool. Do not add an exhaustive list of per-language operators.
+
+Manual procedure: target <production files or patterns, exclusions> on changed lines (at baseline, one existing file). For each branch, condition, computation, state change and return value in scope, try at least one plausible wrong behavior, e.g. flip a boundary, change a computed value or omit an effect. These are alternatives, not a checklist. Start with a passing control. Apply one edit in a fresh disposable copy, confirm the diff, run `<fresh test command>` and capture the actual diff, output and exit status. Discard that copy; verify the unmodified control still passes. Reuse a prepared scratch copy only if you restore and compare it to the original between edits and demonstrate that the command picks up same-size changes. A test detecting the fault is a kill; green is a survivor. A build error, stale run, empty selection or unapplied edit is neither: record it and try a valid replacement. If none can be tested, report “not shown”, not a pass.
 
 ## Amendments
 Every change needs the user's approval and a new rules gate. Version: MAJOR when a rule is removed or redefined, MINOR when a rule or section is added, PATCH for wording.
@@ -323,6 +327,89 @@ functional scope and roles; data and entity lifecycle; user flow, including erro
 ## Dependency order
 | Task | Depends on | Production files | Changed lines (estimate) |
 |---|---|---|---|
+```
+
+## SIZE=S spec.md
+
+```markdown
+# <Title>
+Request: <exact user request, including any technical names>
+Goal: <who benefits, what exists today and why change it>
+Out of scope: <limits>
+
+## Clarifications
+<dated questions and answers or none>
+
+## Stories
+### Story 1 (P1, core | optional): <user and outcome; priority reason; how to demonstrate independently>
+- S1.1: Given <state>, when <action>, then <observable result>
+- R1 (core | optional): <one behavior, including edge and error cases>. Check: <decisive input and expected result or scenario ID>
+> Keep one truth per rule. State the actual goal, not incidental implementation, benchmark or test-tool choices. Exceptions to the input domain need a reason or an explicit user constraint.
+> Repeat as needed. Define entities and terms where used. No implementation choices outside Request.
+
+## Success criteria
+- SC1 (core | optional): <measurable outcome> — checked locally | after release (<how and when>)
+> A qualitative constraint can have a pass/fail invariant. State what must remain true, not a new numerical product promise. Put test workloads, tolerances and measurement methods in the plan and cases; preserve any actual user limits.
+
+## Assumptions
+<scope of inputs and assumptions; mark unproved external ones UNVERIFIED; none if empty>
+
+## Open questions
+<blocking questions marked [NEEDS CLARIFICATION: …] or none>
+```
+
+## SIZE=S plan.md
+
+```markdown
+# Plan: <Title>
+Context: <language/version, dependencies, storage, testing, platform, scale, performance goals and constraints>
+Research: <each unknown, decision, reason and alternative, or no unknowns>
+
+## Design
+<approach, data structures and access, patterns if used, boundaries, model and contracts including errors and edge cases, files and existing symbols reused. Refer to spec IDs, not undefined task or case IDs.>
+Alternative: <one real option and why rejected>
+Quickstart: <exact local steps and expected output>
+Suppressions: <none or checker and justification>
+
+## Lifecycle
+<applicable checks and risks with mitigations, including how to undo the change. Group remaining section 7 items by reason under “Not applicable”. References to other sections count.>
+Unverified: <UNVERIFIED assumptions or none>
+Rules check: <before and after design; exceptions and approvals or none>
+```
+
+## SIZE=S tasks.md
+
+```markdown
+# Tasks: <Title>
+- **T1**: <one coherent behavior> — Story <n> (P<n>)
+  Covers: <requirement IDs and acceptance scenarios run at story end>
+  Tests first: <test IDs or ranges; cite characterization and already covered cases>
+  Existing tests changed: none | <Part C entries>
+  Production files: <paths and estimated changed lines>
+  Depends on: none | <prior IDs>
+  Done when: the listed tests pass, no new failures against the baseline, every mutant on changed lines is killed or validly claimed, and (for a story's last task) the story's acceptance scenarios pass
+> Repeat in execution order. These fields are the coverage and dependency record; no separate tables. Explain an inseparable task over the size guide.
+```
+
+## SIZE=S test-plan.md
+
+```markdown
+# Test plan: <Title>
+## Part A: risk sweep
+<applicable section 2 categories/types by R ID. Group all others by reason under “Not applicable”.>
+
+## Part B: cases
+| ID | Covers (R, S and SC IDs) | Type and category | Input and expected result |
+|---|---|---|---|
+| R1-C1 | R1, S1.1, SC1 | <type, categories> | <input → observable result> |
+> One case can cover several IDs. Group related examples as named subcases with exact inputs/results. Cite existing characterization tests, or give new ones IDs. Include measurement steps and how and when to check any after-release criteria.
+
+## Part C: existing tests changed
+<path, test, reason by R ID, change and approval if required, or none>
+
+## Mutation scope
+<task IDs and changed production paths/logic to mutate>
+Added during build: <test IDs by task or none>
 ```
 
 ## done.md

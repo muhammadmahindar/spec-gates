@@ -20,6 +20,11 @@ jobs:
         run: shellcheck -x scripts/*.sh tests/run.sh
       - name: Test
         run: bash tests/run.sh
+      - name: Test evaluation scorers and fixtures offline
+        run: |
+          python3 -m unittest discover -s tests -v
+          python3 -m unittest discover -s evals -v
+          python3 evals/audit.py
       - name: Test on the system bash
         if: runner.os == 'macOS'
         run: |

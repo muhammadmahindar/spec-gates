@@ -150,8 +150,13 @@ if [ -n "${GOLDFISH_SETTINGS:-}" ]; then
   settings_sha=$(sha "$settings")
 fi
 ledger="$reviews/goldfish-runs.tsv"
-case "$(basename "$report")" in
-  0-ready*) ;;
+ready=0
+case "${report##*/}" in
+  0-ready*)
+    ready=1
+    [ "$no_setup" = 1 ] && [ -z "$base$chain" ] && [ "${#diffs[@]}" = 0 ] && [ "$#" = 0 ] ||
+      die "a ready run needs --no-setup with no base, diffs, chain or input files"
+    ;;
   *) awk -F'\t' -v c="$cmd_sha" -v s="$settings_sha" 'NR > 1 && $2 ~ /(^|\/)0-ready[^\/]*$/ && $3 == "ok" && $14 == c && $15 == s { f = 1 } END { exit !f }' "$ledger" 2>/dev/null \
        || die "no passing 0-ready run in $ledger used this reviewer command and settings file; run a new ready run first" ;;
 esac
@@ -229,6 +234,12 @@ chmod 700 "$work"
 mkdir -p "$work/in" "$work/tmp"
 cp "$brief_src" "$work/brief.md"
 brief="$work/brief.md"
+if [ "$ready" = 1 ]; then
+  if ! python3 "$here/brief.py" --ready "$work/expected.md" || ! cmp -s "$work/expected.md" "$brief"; then
+    rm -rf "$work"
+    die "use brief.py --ready for the ready run"
+  fi
+fi
 inputs=()
 for f in ${input_srcs[@]+"${input_srcs[@]}"}; do cp "$f" "$work/in/"; inputs+=("$work/in/$(basename "$f")"); done
 if [ "$(find "$work/in" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ')" != "${#inputs[@]}" ]; then
@@ -422,6 +433,10 @@ if [ "$last" != ENDOFREVIEW ]; then
   fail incomplete "the reviewer's answer does not end with END OF REVIEW; it is kept as $arg_report.incomplete"
 fi
 [ "$(awk 'NF { n++ } END { print n + 0 }' "$work/report.tmp")" -ge 2 ] || fail empty "reviewer returned nothing before END OF REVIEW"
+if [ "$ready" = 1 ] && ! awk '{ sub(/\r$/, "") } NF { line[++n] = $0 } END { exit !(n == 2 && line[1] == "ready" && line[2] == "END OF REVIEW") }' "$work/report.tmp"; then
+  cp "$work/report.tmp" "$report.incomplete"
+  fail not-ready "expected ready then END OF REVIEW; reply kept as $arg_report.incomplete"
+fi
 mv "$work/report.tmp" "$report"
 result=ok
 exit 0
