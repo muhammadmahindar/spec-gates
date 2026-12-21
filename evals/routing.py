@@ -3,6 +3,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -68,10 +69,10 @@ def route(frontmatter, case):
         skill = repo / '.claude/skills/spec-gates/SKILL.md'
         skill.parent.mkdir(parents=True)
         skill.write_text(frontmatter + '\nRespond with ROUTE_SELECTED only. Do not take any other action.\n', encoding='utf-8')
-        env = dict(os.environ, CLAUDE_CONFIG_DIR=tmp + '/config', CLAUDE_CODE_DISABLE_AUTO_MEMORY='1', DISABLE_AUTOUPDATER='1')
-        proc = subprocess.run(['claude', '-p', '--setting-sources', 'project', '--strict-mcp-config', '--no-session-persistence',
-                               '--tools', 'Skill', '--allowedTools', 'Skill', '--output-format', 'stream-json', '--verbose'],
-                              cwd=repo, env=env, input=prompt, encoding='utf-8', stdout=subprocess.PIPE, check=True, timeout=90)
+        launcher = Path(__file__).resolve().parents[1] / 'scripts/subscription.py'
+        env = {key: value for key, value in os.environ.items() if not key.startswith('GOLDFISH_')}
+        proc = subprocess.run([sys.executable, '-I', launcher, 'routing', '--scratch', tmp],
+                               cwd=repo, env=env, input=prompt, encoding='utf-8', stdout=subprocess.PIPE, check=True, timeout=90)
     events = [json.loads(line) for line in proc.stdout.splitlines()]
     actual, text = classify(events)
     return {'expected': expected, 'prompt': prompt, 'actual': actual, 'response': text}

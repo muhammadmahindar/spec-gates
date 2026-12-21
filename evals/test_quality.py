@@ -17,6 +17,11 @@ FAKE = '''#!/usr/bin/env python3
 import json, os, signal, subprocess, sys, time
 from pathlib import Path
 mode = os.environ['MODE']
+if sys.argv[-3:] == ['auth', 'status', '--json']:
+    print(json.dumps(dict(loggedIn=True, authMethod='api_key' if mode=='api' else 'claude.ai', apiProvider='firstParty', subscriptionType='max')))
+    sys.exit(0)
+if mode == 'api':
+    Path('../prompt-ran').touch()
 if mode == 'cut-off':
     sys.stdout.buffer.write(b'{"result":')
     sys.exit(0)
@@ -78,6 +83,30 @@ class Quality(unittest.TestCase):
                                 env=dict(self.env, MODE=mode), text=True, capture_output=True, timeout=10)
         self.assertTrue((folder / 'trial.json').is_file(), result.stderr)
         return result, json.loads((folder / 'trial.json').read_bytes())
+
+    def test_no_builder_prompt_when_the_cli_is_not_using_a_subscription(self):
+        result, meta = self.run_fake('api', '--profile', 'quality')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(meta['stop_reason'], 'subscription-required')
+        self.assertFalse((self.root / 'api/prompt-ran').exists())
+        self.assertFalse((self.root / 'api/response.json').read_bytes())
+
+    def test_live_calls_refuse_kits_without_the_checked_subscription_launcher(self):
+        old = self.root / 'old'
+        (old / 'scripts').mkdir(parents=True)
+        (old / 'references').mkdir()
+        (old / 'SKILL.md').write_text('old')
+        launcher = old / 'scripts/goldfish.sh'
+        launcher.write_text('#!/bin/sh\nexit 1\n')
+        launcher.chmod(0o700)
+        for name, options in [('audit.py', []), ('trial.py', ['--task', 'split-clean'])]:
+            with self.subTest(name=name):
+                dest = self.root / name
+                result = subprocess.run([sys.executable, '-B', KIT / 'evals' / name, '--live', dest, '--skill', old, *options],
+                                        env=dict(self.env, MODE='plain'), text=True, capture_output=True, timeout=10)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('subscription', result.stderr)
+                self.assertFalse((dest / 'response.json').exists())
 
     def test_default_protocol_and_opt_in_are_separate(self):
         for name, cap in [('split-clean', 40), ('migration', 48), ('services', 72)]:

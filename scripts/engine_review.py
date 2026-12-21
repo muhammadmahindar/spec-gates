@@ -258,6 +258,9 @@ def review_round(folder, base, snapshot, stem, roles, inputs, jobs, auto, previo
                 rc = subprocess.run([*args, brief, report, snapshot, *files]).returncode
                 require(rc in (0, 1) and report.is_file(), f'could not run {report}')
             raw = read(report)
+            require(not raw.startswith('REVIEW DID NOT RUN: native session stopped'), 'native session stopped; no fallback')
+            require(not raw.startswith('REVIEW DID NOT RUN: Claude subscription required'),
+                    'Claude subscription required; stop and check the sign-in')
             try:
                 obj = validate(raw, expected)
             except (ValueError, TypeError) as err:

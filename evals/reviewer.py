@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import json
+import os
 import subprocess
 import sys
 import time
@@ -12,6 +13,10 @@ def main():
     deadline = float((folder / 'deadline').read_text(encoding='ascii'))
     if (folder / 'closed').exists() or time.time() >= deadline:
         sys.exit(124)
+    args = sys.argv[1:]
+    policy = folder / 'subscription.py'
+    if args[-3:] == ['auth', 'status', '--json']:
+        os.execv(sys.executable, [sys.executable, '-I', str(policy), 'status', '--scratch', str(folder)])
     cap = int((folder / 'review-limit').read_text(encoding='ascii')) if (folder / 'review-limit').is_file() else 40
     for index in range(cap):
         slot = directory / str(index)
@@ -23,13 +28,13 @@ def main():
     else:
         (folder / 'review-limit-reached').touch()
         sys.exit(f'Trial limit of {cap} reviewer launches reached')
-    args = sys.argv[1:]
-    output = args.index('--output-format') + 1
-    if args[output] != 'text':
+    if args[args.index('--output-format') + 1] != 'text':
         sys.exit('Expected a text reviewer')
-    args[output] = 'json'
+    command = [sys.executable, '-I', policy, 'observe', '--scratch', slot]
+    if '--model' in args:
+        command += ['--model', args[args.index('--model') + 1]]
     start = time.monotonic()
-    with subprocess.Popen(['claude', *args], stdout=subprocess.PIPE) as process:
+    with subprocess.Popen(command, stdout=subprocess.PIPE) as process:
         while True:
             remaining = deadline - time.time()
             if remaining <= 0 or (folder / 'closed').exists():

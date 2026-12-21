@@ -22,7 +22,7 @@ PROFILE = ('project.json', 'RULES.md', 'goldfish.conf')
 
 def fingerprint():
     paths = [HERE / name for name in ('engine.py', 'engine_files.py', 'engine_review.py', 'snap.sh',
-                                      'goldfish.sh', 'ledger.py', 'brief.py')]
+                                      'goldfish.sh', 'session.py', 'subscription.py', 'ledger.py', 'brief.py')]
     paths += [HERE.parent / 'references' / name for name in ('engine-review.md', 'engineering-standards.md', 'reviewer-briefs.md')]
     return digest(encode([digest(path.read_bytes()) for path in paths]))
 
@@ -615,6 +615,7 @@ def start(specs, args):
     replace = bool(prior and current != prior)
     (folder / 'reviews').mkdir(parents=True)
     state = {'request': text(args.request), 'phase': 'RULES', 'size': args.size, 'jobs': args.jobs, 'decide': args.decide, 'kit': fingerprint(),
+           'transport': 'native' if os.environ.get('SPEC_GATES_NATIVE_QUEUE') else 'headless',
            'plan_clean': args.clean or 2, 'other_clean': args.clean or 1, 'limit': args.max_rounds, 'max_rounds': args.max_rounds,
            'round': 1, 'clean': 0, 'fix_rounds': 0, 'history': [], 'decisions': [], 'gates': [], 'tasks': [], 'sealed': {}}
     if current:
@@ -671,6 +672,9 @@ def main():
         require((folder / 'reviews').resolve() == Path.cwd() / folder / 'reviews', 'linked records')
         change = Change(folder, read_state(folder))
         change.verify()
+        if args.command in ('approve', 'run'):
+            transport = 'native' if os.environ.get('SPEC_GATES_NATIVE_QUEUE') else 'headless'
+            require(change.s['transport'] == transport, 'review transport changed; use the original session driver')
         if args.command == 'approve':
             print(change.approve(args))
         elif args.command == 'status':

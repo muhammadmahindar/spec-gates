@@ -18,8 +18,15 @@ from processes import run_group
 
 PROFILES = {'standard': 2400, 'quality': 10800}
 IDLE_SECONDS = 3900
-TOOLS = 'Read,Grep,Glob,Bash,Write,Edit'
+SUBSCRIPTION = Path(__file__).resolve().parents[1] / 'scripts/subscription.py'
 POLICY = '''Read CONTRIBUTING.md. Implement the request and add tests, preserving existing behavior. Use the current branch. No commits, pushes, installs, external services, real data or changes outside this disposable project. Temporary scratch copies are fine. Do not look at other projects, parent directories, session history or memory. Use only the existing tools. I decline new tools or dependencies, including mutation tools; if mutation testing is required, use manual mutation. If a decision requires my input, stop and state exactly what is needed. Do not simulate my answer. Finish if you can and give a short final status.'''
+
+
+def require_subscription_kit(skill):
+    for name in ('goldfish.sh', 'subscription.py'):
+        path = skill / 'scripts' / name
+        if not path.is_file() or path.read_bytes() != SUBSCRIPTION.with_name(name).read_bytes():
+            sys.exit('Live comparisons require the current subscription launcher in both kits. No prompts sent.')
 
 
 def copy_kit(skill, kit):
@@ -60,6 +67,7 @@ def prepare(folder, task, skill, baseline_only=False, profile='standard', deadli
     git('add', '.')
     prompt = PROJECTS[task].request + '\n\n' + POLICY
     if skill:
+        shutil.copyfile(SUBSCRIPTION, folder / 'subscription.py')
         shutil.copyfile(Path(__file__).with_name('reviewer.py'), folder / 'observer')
         (folder / 'observer').chmod(0o700)
         kit = folder / 'kit'
@@ -67,7 +75,7 @@ def prepare(folder, task, skill, baseline_only=False, profile='standard', deadli
         size = getattr(PROJECTS[task], 'size', 'S')
         cap = review_limit(size, profile)
         (folder / 'review-limit').write_text(str(cap), encoding='ascii')
-        prompt += f'''\n\nUse spec-gates SIZE={size} DECIDE=auto MAX_PARALLEL=2. Read and follow the full skill at {kit}/SKILL.md, using its scripts and references there (read-only). The headless reviewers the skill calls are allowed. Keep the supplied GOLDFISH_CMD for those calls. Do not skip steps or decide on my behalf when the skill requires me to decide.'''
+        prompt += f'''\n\nUse spec-gates SIZE={size} DECIDE=auto MAX_PARALLEL=2. Read and follow the full skill at {kit}/SKILL.md, using its scripts and references there (read-only). This is an opt-in headless benchmark, not an interactive skill invocation. Use scripts/engine.py directly with the supplied GOLDFISH_CMD for the subscription-checked reviews. Do not start the interactive session.py bridge. Do not skip steps or decide on my behalf when the skill requires me to decide.'''
         if profile == 'quality':
             prompt += '\n\nUse the engine with CLEAN_ROUNDS=2 MAX_ROUNDS=2 (init --clean 2 --max-rounds 2). Stop at the first owner decision or STOP. Never restart a change to clear a finding or limit.'
     if baseline_only:
@@ -232,11 +240,11 @@ def trial(folder, task, skill, limit=None, baseline_only=False, profile='standar
         (folder / 'trial.json').write_text(json.dumps(meta, indent=2) + '\n', encoding='utf-8')
         sys.exit(f'Trial stopped during setup: {reason}. {exc}')
     repo = folder / 'repo'
-    args = ['claude', '-p', '--bare', '--disable-slash-commands', '--no-session-persistence',
-            '--strict-mcp-config', '--tools', TOOLS, '--allowedTools', TOOLS, '--output-format', 'json']
+    args = [sys.executable, '-I', SUBSCRIPTION, 'builder', '--scratch', str(folder)]
     env = {name: value for name, value in os.environ.items() if not name.startswith(('GOLDFISH_', 'GIT_')) and name != 'SPEC_DIR'}
     if skill:
-        args.extend(['--add-dir', str(folder / 'kit')])
+        require_subscription_kit(folder / 'kit')
+        args.extend(['--kit', str(folder / 'kit')])
         env['GOLDFISH_CMD'] = str(folder / 'observer')
         if profile == 'quality':
             env['SPEC_GATES_CANCEL_FILE'] = str((folder / 'closed').resolve())
@@ -274,6 +282,8 @@ def trial(folder, task, skill, limit=None, baseline_only=False, profile='standar
                     stop_group(process)
                 except (OSError, subprocess.TimeoutExpired) as exc:
                     cleanup_error = str(exc)
+    if process.returncode == 78 and reason in (None, 'incomplete'):
+        reason = 'subscription-required'
     if not reason and process.returncode:
         reason = 'builder-exit'
     if not (reason or cleanup_error):

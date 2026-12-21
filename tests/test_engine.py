@@ -36,6 +36,9 @@ STUB = '''#!/usr/bin/env python3
 import json,sys
 from pathlib import Path
 base = Path(__file__).parent
+if sys.argv[-3:]==['auth','status','--json']:
+    print(json.dumps(dict(loggedIn=True, authMethod='claude.ai', apiProvider='firstParty', subscriptionType='pro')))
+    sys.exit(0)
 text = sys.stdin.buffer.read().decode('utf-8')
 mode = (base/'reply').read_text(encoding='utf-8').strip()
 if text.startswith('Reply with two lines:'):

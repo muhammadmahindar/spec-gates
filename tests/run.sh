@@ -60,6 +60,10 @@ new_repo() {
 
 cat > "$T/stub.sh" <<EOF
 #!/usr/bin/env bash
+if [[ "\$*" == *'auth status --json' ]]; then
+  printf '%s\\n' '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","subscriptionType":"pro"}'
+  exit 0
+fi
 cat > "\$PWD/.brief-seen"
 mode=\$(cat "$T/mode" 2>/dev/null)
 case "\$mode" in
@@ -497,7 +501,7 @@ mode env
 c=$(conf_snap 'ENV=JAVA_HOME')
 LEAK_TEST=1 JAVA_HOME=/jdk ANTHROPIC_API_KEY=k-secret-value gf $R/r-brief.md $R/env.md "$c" >/dev/null 2>&1
 envs=$(cat $R/env.md)
-contains "auth variables reach the reviewer" "$envs" "ANTHROPIC_API_KEY"
+lacks "API billing overrides do not reach the reviewer" "$envs" "ANTHROPIC_API_KEY"
 contains "variables named in ENV reach the reviewer" "$envs" "JAVA_HOME"
 contains "HOME reaches the reviewer" "$envs" "HOME"
 lacks "other variables do not reach the reviewer" "$envs" "LEAK_TEST"
@@ -526,16 +530,19 @@ rm -f "$T/repo-link"
 mode args
 echo '{}' > "$T/settings.json"
 GOLDFISH_SETTINGS="$T/settings.json" gf $R/r-brief.md $R/args0.md "$snap" 2>/dev/null
-check "a new settings file needs its own ready run" "$?" "2"
+check "custom settings cannot override subscription-only review" "$?" "2"
 mode ready
 GOLDFISH_SETTINGS="$T/settings.json" gf --no-setup $R/0-ready-brief.md $R/0-ready-settings.md "$snap" >/dev/null 2>&1
+check "custom settings cannot override the readiness check" "$?" "2"
 mode args
 c=$(conf_snap 'MODEL=m1')
-GOLDFISH_SETTINGS="$T/settings.json" gf $R/r-brief.md $R/args.md "$c" >/dev/null 2>&1
-contains "the reviewer runs bare, without MCP servers, session files or tools beyond reading and Bash" "$(cat $R/args.md)" "-p --bare --no-session-persistence --strict-mcp-config --output-format text --allowedTools Read Grep Glob Bash"
+gf $R/r-brief.md $R/args.md "$c" >/dev/null 2>&1
+contains "the reviewer uses isolated subscription mode" "$(cat $R/args.md)" "--safe-mode --restricted"
+contains "the reviewer cannot connect to MCP servers or load skills" "$(cat $R/args.md)" "--strict-mcp-config --disable-slash-commands"
+contains "the reviewer is fresh and restricted to reading and Bash" "$(cat $R/args.md)" "--no-session-persistence --tools Read,Grep,Glob,Bash --allowedTools Read,Grep,Glob,Bash"
 contains "MODEL comes from goldfish.conf in the snapshot" "$(cat $R/args.md)" "--model m1"
-contains "the settings file is passed by absolute path" "$(cat $R/args.md)" "--settings $T/settings.json"
-check "the ledger records the model and settings sha256" "$(last_row $R/args.md 11,15)" "$(printf 'm1\t%s' "$(sha "$T/settings.json")")"
+lacks "the launcher does not disable subscription login" "$(cat $R/args.md)" "--bare"
+check "the ledger records the model and subscription policy sha256" "$(last_row $R/args.md 11,15)" "$(printf 'm1\t%s' "$(sha "$S/subscription.py")")"
 check "the ledger records the config file's sha256" "$(last_row $R/args.md 10)" "$(printf 'MODEL=m1\n' | sha256)"
 mkdir -p other/001/reviews && printf 'MODEL=m2\n' > other/goldfish.conf
 o2=$("$S/snap.sh" take)

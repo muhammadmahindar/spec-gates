@@ -17,10 +17,14 @@ class Deadline(unittest.TestCase):
         self.deadline = self.root / 'deadline'
         observer = self.root / 'observer'
         shutil.copyfile(Path(__file__).with_name('reviewer.py'), observer)
+        shutil.copyfile(Path(__file__).resolve().parents[1] / 'scripts/subscription.py', self.root / 'subscription.py')
         fake = self.root / 'claude'
         fake.write_text('''#!/usr/bin/env python3
-import json, os, time
+import json, os, sys, time
 from pathlib import Path
+if sys.argv[-3:] == ['auth','status','--json']:
+    print(json.dumps(dict(loggedIn=True, authMethod='api_key' if Path('api').exists() else 'claude.ai', apiProvider='firstParty', subscriptionType='pro')))
+    sys.exit(0)
 Path('started').write_text(str(os.getpid()))
 time.sleep(float(os.environ['RUNTIME']))
 print(json.dumps({'result':'ready', 'is_error':False}))
@@ -33,6 +37,28 @@ print(json.dumps({'result':'ready', 'is_error':False}))
         env = dict(os.environ, PATH=str(self.root) + os.pathsep + os.path.dirname(sys.executable), RUNTIME=str(runtime))
         return subprocess.run(self.cmd, cwd=self.root, env=env, stdin=subprocess.DEVNULL, capture_output=True,
                               text=True, timeout=8, start_new_session=True)
+
+    def test_observed_review_checks_actual_cli_without_charging_a_slot_for_status(self):
+        self.deadline.write_text(str(time.time() + 20))
+        env = dict(HOME=str(self.root), PATH=str(self.root) + os.pathsep + os.path.dirname(sys.executable), RUNTIME='0')
+        (self.root / 'observer').chmod(0o700)
+        command = [sys.executable, '-I', self.root / 'subscription.py', 'review', '--cli', self.root / 'observer', '--scratch', self.root]
+        (self.root / 'api').touch()
+        denied = subprocess.run(command, cwd=self.root, env=env, capture_output=True, input='not sent', text=True, timeout=8)
+        self.assertEqual(denied.returncode, 78)
+        self.assertEqual(list((self.root / 'usage').iterdir()), [])
+        self.assertFalse((self.root / 'started').exists())
+        (self.root / 'api').unlink()
+        allowed = subprocess.run(command, cwd=self.root, env=env, capture_output=True, input='ready', text=True, timeout=8)
+        self.assertEqual((allowed.returncode, allowed.stdout), (0, 'ready\n'), allowed.stderr)
+        self.assertEqual(len(list((self.root / 'usage').iterdir())), 1)
+        self.assertTrue((self.root / 'usage/0/usage.json').exists())
+
+    def test_wrapper_refuses_api_mode_even_when_called_directly(self):
+        (self.root / 'api').touch()
+        result = self.invoke(5, 0)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((self.root / 'started').exists())
 
     def test_expired_trial_does_not_start_another_model(self):
         result = self.invoke(-1, 0)

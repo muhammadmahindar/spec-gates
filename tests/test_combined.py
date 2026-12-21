@@ -11,6 +11,9 @@ SCRIPTS = Path(__file__).resolve().parents[1] / 'scripts'
 STUB = '''#!/usr/bin/env python3
 import sys
 from pathlib import Path
+if sys.argv[-3:]==['auth','status','--json']:
+    print('{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","subscriptionType":"pro"}')
+    sys.exit(0)
 prompt = sys.stdin.buffer.read().decode('utf-8')
 location = Path(__file__).parent
 if '**scope**' in prompt and (location / 'flaky').exists():

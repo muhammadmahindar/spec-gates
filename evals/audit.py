@@ -11,6 +11,7 @@ from tempfile import TemporaryDirectory
 
 from cases import DEV, HOLDOUT
 from native import NATIVE
+from trial import require_subscription_kit
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -21,7 +22,7 @@ SUITES = {'dev': DEV, 'holdout': HOLDOUT}
 
 
 def run(repo, *args):
-    return subprocess.run(args, cwd=repo, env=dict(os.environ, SPEC_DIR='specs'),
+    return subprocess.run(args, cwd=repo, env=dict(os.environ, SPEC_DIR='specs', GOLDFISH_CMD='claude'),
                           check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                           encoding='utf-8').stdout
 
@@ -164,6 +165,7 @@ def main():
                         fixture(Path(tmp) / suite / str(variant), cases, variant)
         print('All public tests pass; hidden probes distinguish every pair. No reviewers started.')
         return
+    require_subscription_kit(args.skill)
     args.live.mkdir(parents=True)
     jobs = []
     for variant in range(2):

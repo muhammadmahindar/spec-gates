@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run one goldfish reviewer as a separate headless Claude Code process that inherits nothing.
+# Run one review in a disposable copy for the native session driver or a headless benchmark.
 #
 #   goldfish.sh [--base <snapshot>] [--diff <A>[..<B>]]... [--chain <file>] [--no-setup]
 #               <brief> <report> <snapshot> [<input file>...]
@@ -7,7 +7,7 @@
 # - Refuses to run if <report> or <report>.log already exists (a retry gets a new report name),
 #   if <report> is not in a <SPEC_DIR>/<change>/reviews/ folder of this repository, if the
 #   snapshot has no <SPEC_DIR> folder, or, for any report not named 0-ready*, if the ledger has no
-#   passing 0-ready* run with the same reviewer command and settings file.
+#   passing 0-ready* run with the same reviewer command and subscription policy.
 # - Copies the brief and input files before hashing them, and checks them again before the
 #   reviewer starts and after it ends, so the record matches what the reviewer read.
 # - Builds a scratch copy that is its own git repository. With --base it holds two commits, the
@@ -31,12 +31,8 @@
 #   snapshots with the paths changed between each and the next as chain.txt, and the setup output
 #   as setup.log, ending with the setup's exit status and run time. Every diff and path list
 #   there comes from recorded snapshots.
-# - Starts `claude -p --bare` in the copy with the brief as its only prompt, in a clean
-#   environment (an allowlist: PATH without absolute folders inside the main tree (relative
-#   entries are kept, as they resolve inside the copy), HOME, locale, auth and
-#   provider variables, plus the names in ENV) with its own TMPDIR. --bare skips CLAUDE.md, auto-memory, hooks and plugins and reads no
-#   OAuth login: it needs ANTHROPIC_API_KEY, an apiKeyHelper in $GOLDFISH_SETTINGS, a third-party
-#   provider, or a GOLDFISH_CMD wrapper that supplies one.
+# - The session driver hands a fixed brief to a fresh native reviewer. The alternate
+#   headless evaluator checks the saved subscription login. Neither switches providers.
 # - Keeps the reviewer's final answer, unedited, as <report> only if its last line is
 #   END OF REVIEW and something comes before it, so an answer cut short is not taken for a
 #   review. Logs go to <report>.log, and one line per run goes to goldfish-runs.tsv next to the
@@ -48,7 +44,7 @@
 #   <report> and exits 1. The running process group is stopped when it ends, and also if
 #   goldfish.sh itself is killed.
 #
-# Environment: GOLDFISH_CMD (default: claude), GOLDFISH_SETTINGS (a settings file),
+# Environment for headless benchmarks only: GOLDFISH_CMD and CLAUDE_CONFIG_DIR.
 # GOLDFISH_KEEP=1 to keep the copy, SPEC_DIR (default: specs).
 set -uo pipefail
 set -m
@@ -61,7 +57,7 @@ sha256() { if command -v sha256sum >/dev/null; then sha256sum; else shasum -a 25
 sha() { sha256 < "$1"; }
 passed_var() {
   case "$1" in
-    PATH|TMPDIR|GOLDFISH_MAIN|HOME|USER|LOGNAME|SHELL|TERM|LANG|LC_*|TZ|ANTHROPIC_*|CLAUDE_CODE_USE_*|AWS_*|GOOGLE_*|CLOUD_ML_REGION|VERTEX_*|HTTPS_PROXY|HTTP_PROXY|NO_PROXY|SSL_CERT_FILE|NODE_EXTRA_CA_CERTS) return 0 ;;
+    PATH|TMPDIR|GOLDFISH_MAIN|HOME|USER|LOGNAME|SHELL|TERM|LANG|LC_*|TZ|CLAUDE_CONFIG_DIR) return 0 ;;
   esac
   return 1
 }
@@ -135,20 +131,34 @@ case "$timeout" in ''|*[!0-9]*|0) die "TIMEOUT in $spec_dir/goldfish.conf must b
 for n in $extra_env; do
   [[ $n =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || die "ENV in $spec_dir/goldfish.conf holds a bad variable name: $n"
   ! passed_var "$n" || die "ENV in $spec_dir/goldfish.conf names $n, which goldfish.sh already sets or passes"
+  case "$n" in
+    ANTHROPIC_*|CLAUDE_*|CLAUDECODE*|AWS_*|AZURE_*|GOOGLE_*|VERTEX_*|CLOUD_ML_*|GOLDFISH_*|*PROXY|*proxy|SSL_CERT_FILE|NODE_EXTRA_CA_CERTS|NODE_OPTIONS|BASH_ENV|ENV|LD_*|DYLD_*) die "ENV may not override the subscription launcher" ;;
+  esac
   [ "$n" != VIRTUAL_ENV ] || die "ENV in $spec_dir/goldfish.conf names VIRTUAL_ENV, which points into the main tree"
 done
 if [ -n "$conf" ]; then conf_sha=$(git -C "$main" cat-file -p "$snap_tree:$spec_dir/goldfish.conf" | sha256); else conf_sha=none; fi
 
-cmd=${GOLDFISH_CMD:-claude}
-case "$cmd" in */*) cmd=$(abs "$cmd") ;; esac
-cmd_path=$(command -v "$cmd") || die "reviewer command $cmd not found"
-cmd_sha=$(sha "$cmd_path")
-settings=; settings_sha=none
-if [ -n "${GOLDFISH_SETTINGS:-}" ]; then
-  settings=$(abs "$GOLDFISH_SETTINGS")
-  [ -n "$settings" ] && [ -f "$settings" ] || die "no settings file at $GOLDFISH_SETTINGS"
-  settings_sha=$(sha "$settings")
+native=${SPEC_GATES_NATIVE_QUEUE:-}
+if [ -n "$native" ]; then
+  [ -d "$native" ] && [ ! -e "$native/abort" ] || die "native session is closed"
+  [ -z "$model" ] || die "native reviews inherit the active model; leave MODEL empty"
+  cmd_path="$here/goldfish.sh"
+  settings="$here/session.py"
+  args=(request "$native")
+else
+  [ -n "${GOLDFISH_CMD:-}" ] || die "use the session driver; no automatic headless fallback"
+  cmd=$GOLDFISH_CMD
+  case "$cmd" in */*) cmd=$(abs "$cmd") ;; esac
+  cmd_path=$(command -v "$cmd") || die "reviewer command $cmd not found"
+  [ -z "${GOLDFISH_SETTINGS:-}" ] || die "GOLDFISH_SETTINGS cannot override the subscription policy"
+  settings="$here/subscription.py"
+  args=(review --cli "$cmd_path")
+  [ -z "$model" ] || args+=(--model "$model")
 fi
+cmd_sha=$(sha "$cmd_path") || die "missing reviewer command"
+settings_sha=$(sha "$settings") || die "missing review policy"
+review_python=$(python3 -I -c 'import sys; print(sys.executable)') || die "Python 3 is required for the subscription check"
+[ -x "$review_python" ] || die "cannot resolve the subscription check interpreter"
 ledger="$reviews/goldfish-runs.tsv"
 ready=0
 case "${report##*/}" in
@@ -158,7 +168,7 @@ case "${report##*/}" in
       die "a ready run needs --no-setup with no base, diffs, chain or input files"
     ;;
   *) awk -F'\t' -v c="$cmd_sha" -v s="$settings_sha" 'NR > 1 && $2 ~ /(^|\/)0-ready[^\/]*$/ && $3 == "ok" && $14 == c && $15 == s { f = 1 } END { exit !f }' "$ledger" 2>/dev/null \
-       || die "no passing 0-ready run in $ledger used this reviewer command and settings file; run a new ready run first" ;;
+       || die "no passing 0-ready run in $ledger used this reviewer command and subscription policy; run a new ready run first" ;;
 esac
 
 input_srcs=()
@@ -207,9 +217,6 @@ while IFS= read -r n; do
     die "the brief does not name .goldfish-inputs/$n, which this run provides"
 done <<<"$provided"
 
-args=(-p --bare --no-session-persistence --strict-mcp-config --output-format text --allowedTools Read Grep Glob Bash)
-[ -z "$model" ] || args+=(--model "$model")
-[ -z "$settings" ] || args+=(--settings "$settings")
 keep=()
 clean_path=
 IFS=: read -r -a path_parts <<< "$PATH"
@@ -413,7 +420,7 @@ cd / || fail export-failed "could not leave the main working tree"
 echo "== reviewer start $(date -u +%FT%TZ)" >>"$log"
 (
   cd "$work/repo" || exit 1
-  exec env -i ${keep[@]+"${keep[@]}"} TMPDIR="$work/tmp" "$cmd_path" "${args[@]}" < "$brief"
+  exec env -i ${keep[@]+"${keep[@]}"} TMPDIR="$work/tmp" "$review_python" -I "$settings" "${args[@]}" < "$brief"
 ) > "$work/report.tmp" 2>>"$log" &
 pid=$!
 echo "$pid" > "$work/job"
@@ -425,6 +432,8 @@ pid=
 echo "== reviewer exit $rc $(date -u +%FT%TZ)" >>"$log"
 ! timed_out || fail timeout "reviewer timed out after ${timeout}s"
 [ "$(seal)" = "$sealed" ] || fail tampered "the brief or an input file changed while the reviewer ran"
+[ "$rc" -ne 79 ] || fail session-stopped "native session stopped; no fallback"
+[ "$rc" -ne 78 ] || fail subscription-required "Claude subscription required; sign in with /login and check /status. No API fallback."
 [ "$rc" -eq 0 ] || fail "exit-$rc" "reviewer exited $rc"
 [ -s "$work/report.tmp" ] || fail empty "reviewer returned nothing"
 last=$(awk 'NF { l = $0 } END { print l }' "$work/report.tmp" | tr -d '\r*_`#> .')

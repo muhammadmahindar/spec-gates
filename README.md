@@ -2,7 +2,7 @@
 
 A Claude Code skill for changes where you want to know **which requirements were met and what proved it**. One agent writes the spec, tests and code. Fresh reviewers check each step in disposable Git copies, then check every fix. The final record links each requirement to a task, a test and a review result.
 
-**Start small.** Use this with supervision on a local change you can test offline. Multi-component and large changes are experimental. Even a small change can start more than a dozen reviewer processes. Use ordinary editing for a one-line fix.
+**Start small.** Use this with supervision on a local change you can test offline. Multi-component and large changes are experimental. Even a small change can use more than a dozen reviewer agents. Use ordinary editing for a one-line fix.
 
 [Install](#install) · [First change](#first-change) · [Review depth](#review-depth) · [Resume and verify](#resume-and-verify) · [Evidence and limits](#evidence-and-limits)
 
@@ -10,7 +10,16 @@ A Claude Code skill for changes where you want to know **which requirements were
 
 You need macOS or Linux, Git 2.31+, Bash 3.2+, Python 3.8+, `sha256sum` or `shasum`, and a local filesystem with `flock` support. The engine uses the Python standard library. Your project uses its own build and test tools.
 
-From the root of a trusted clone of this repository, install the checked-out commit for your user:
+Install with the [Skills CLI](https://github.com/vercel-labs/skills) for all your Claude Code projects:
+
+```sh
+npx skills add muhammadmahindar/spec-gates -a claude-code -g
+```
+
+Omit `-g` for just the current project. In an existing subscription session, use `/spec-gates` with your request. The skill uses [fresh native agents](https://code.claude.com/docs/en/sub-agents) in the same Claude Code session. It doesn't need a second login, API key, settings file, separate `claude` executable or setup command.
+
+<details>
+<summary>Alternative: install only the runtime files from a trusted clone</summary>
 
 ```sh
 (
@@ -25,7 +34,11 @@ From the root of a trusted clone of this repository, install the checked-out com
 
 This stops if the destination already exists. The help check starts no models. For a project-only install, put the same three entries in `.claude/skills/spec-gates/` in the target project. Preserve the executable bits on the shell scripts. **You do not need `evals/` or `tests/` to use the skill.**
 
-Before starting a change, make sure `claude` is on `PATH` and your environment supports noninteractive `claude -p --bare` reviews. A normal interactive login alone is not enough. The [review launcher](scripts/goldfish.sh) supports a settings file via `GOLDFISH_SETTINGS` or a compatible executable via `GOLDFISH_CMD`. The workflow runs a readiness check before the first gate.
+</details>
+
+## Use your Claude subscription
+
+Use the skill in an existing Claude Code session on your plan. Reviews use that same session's allowance. The skill does not create a new account, use a separate billing route or change usage-credit settings. It can't convert a gateway or API session into a subscription. If explicit provider overrides are detected, or fresh native agents are unavailable, it stops instead of falling back. Subscription limits and host permissions still apply.
 
 ## First change
 
@@ -66,14 +79,14 @@ M and L require named release checks in addition to the full suite. See [the inp
 
 ## Resume and verify
 
-Keep the same checkout, skill revision and reviewer configuration until a change closes. The engine pins approvals to exact inputs and keeps checkpoints in local Git refs. A new clone does not contain that state. Do not upgrade the skill mid-change.
+You can ask `/spec-gates` to resume a change by name. The skill collects the reviewer answers automatically. Keep the same checkout and skill revision until the change closes. The engine pins approvals to exact inputs and keeps checkpoints in local Git refs. A new clone does not contain that state. Do not upgrade the skill mid-change.
 
-The default folder `specs/001-csv-export/` would contain `spec.md`, `plan.md`, `tasks.md`, `test-plan.md`, `status.md`, `reviews/` and eventually `done.md`. For that example, from the target repository root:
+The default folder `specs/001-csv-export/` would contain `spec.md`, `plan.md`, `tasks.md`, `test-plan.md`, `status.md`, `reviews/` and eventually `done.md`. You can inspect the result without launching a model, for example from the repository root:
 
 ```sh
-engine="$HOME/.claude/skills/spec-gates/scripts/engine.py"
-python3 -B "$engine" status 001-csv-export
-python3 -B "$engine" verify 001-csv-export
+engine="$HOME/.claude/skills/spec-gates/scripts/session.py"
+python3 -I "$engine" status 001-csv-export
+python3 -I "$engine" verify 001-csv-export
 ```
 
 Use the actual change name printed by the engine. For a custom records folder, set `SPEC_DIR` on every call. On `CONTINUE`, repeat the same `run` command without editing anything. [The engine loop](SKILL.md#engine-loop) explains checkpoints, batching and owner decisions.
@@ -86,7 +99,7 @@ Only `verify` printing `VERIFIED` **and exiting zero** confirms an intact succes
 - None of the [four larger live repeats](evals/scale-results.md#matched-live-repeats) reached final verification. The [planning follow-up](evals/planning-results.md) records where the builders stopped.
 - The [quality controls](evals/quality-results.md) used scripted reviewers and real project tools. They test the machinery, not live reviewer judgment. `VERIFIED` is evidence about a particular review, not proof that a program has no bugs.
 
-**Isolation is about context, not operating-system permissions.** Reviewers run as your user. Project commands execute code, and live reviews may send source and test output to your configured model provider and incur charges. Use a sandbox for untrusted work. Keep raw reviews, command logs and trial directories private. Publishing or deploying is not part of the workflow.
+**Isolation is about context, not operating-system permissions.** The driver gives each fresh, non-fork agent a fixed brief, a disposable Git copy and a one-use response path. Native agents can still receive host instructions and run tools as your user. The ledger binds reviews to the local launcher, brief, snapshot and evidence. It cannot authenticate a human, independently attest which model answered or audit the parent session's bill. Project commands execute code, and live reviews may send source and test output to Claude and consume plan usage. Use a sandbox for untrusted work. Keep raw reviews, command logs and trial directories private. Publishing or deploying is not part of the workflow.
 
 ## Project guide
 
