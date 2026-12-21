@@ -61,7 +61,7 @@ Retaken from: none | <previous baseline snapshot>, after <the Commands or toolin
 Read by goldfish.sh from the reviewed snapshot. KEY=value lines and blank lines; goldfish.sh refuses other keys and comment lines (engineering-standards section 9).
 - `SETUP`: the command that makes a reviewer's copy self-contained and runnable offline, never a symlink into the main tree.
 - `ENV`: extra local variables for setup in the disposable copy, by name, space-separated. A native agent runs tools through its host, not in the launcher's environment. Do not list `VIRTUAL_ENV`, launcher variables, proxies, auth or provider settings.
-- `MODEL`: leave empty. Native reviewers inherit the session's model.
+- `MODEL`: leave empty. The active Claude Code session controls model selection and routing for native reviewers.
 - `TIMEOUT`: seconds for setup and review together, sized by engineering-standards section 10.
 
 ```

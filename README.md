@@ -16,7 +16,7 @@ Install with the [Skills CLI](https://github.com/vercel-labs/skills) for all you
 npx skills add muhammadmahindar/spec-gates -a claude-code -g
 ```
 
-Omit `-g` for just the current project. In an existing subscription session, use `/spec-gates` with your request. The skill uses [fresh native agents](https://code.claude.com/docs/en/sub-agents) in the same Claude Code session. It doesn't need a second login, API key, settings file, separate `claude` executable or setup command.
+Omit `-g` for just the current project. Use `/spec-gates` with your request in Claude Code. The skill needs no separate login, API key, settings file, reviewer CLI or setup command.
 
 <details>
 <summary>Alternative: install only the runtime files from a trusted clone</summary>
@@ -36,9 +36,11 @@ This stops if the destination already exists. The help check starts no models. F
 
 </details>
 
-## Use your Claude subscription
+## How reviews use your session
 
-Use the skill in an existing Claude Code session on your plan. Reviews use that same session's allowance. The skill does not create a new account, use a separate billing route or change usage-credit settings. It can't convert a gateway or API session into a subscription. If explicit provider overrides are detected, or fresh native agents are unavailable, it stops instead of falling back. Subscription limits and host permissions still apply.
+Spec Gates asks Claude Code for [fresh native agents](https://code.claude.com/docs/en/sub-agents). It works the same way whether your session uses a subscription, an API gateway or direct API billing. Claude Code controls the provider and model. **Reviews count toward the usage limits and charges of your existing setup.** A gateway or API session does not switch to a subscription.
+
+The skill does not call a model endpoint itself, start another Claude CLI or change your account settings. If the host cannot run fresh agents, the workflow stops rather than switching providers or skipping reviews. The [opt-in headless benchmarks](evals/README.md#live-trials) are separate and still require a Claude subscription.
 
 ## First change
 
@@ -99,7 +101,7 @@ Only `verify` printing `VERIFIED` **and exiting zero** confirms an intact succes
 - None of the [four larger live repeats](evals/scale-results.md#matched-live-repeats) reached final verification. The [planning follow-up](evals/planning-results.md) records where the builders stopped.
 - The [quality controls](evals/quality-results.md) used scripted reviewers and real project tools. They test the machinery, not live reviewer judgment. `VERIFIED` is evidence about a particular review, not proof that a program has no bugs.
 
-**Isolation is about context, not operating-system permissions.** The driver gives each fresh, non-fork agent a fixed brief, a disposable Git copy and a one-use response path. Native agents can still receive host instructions and run tools as your user. The ledger binds reviews to the local launcher, brief, snapshot and evidence. It cannot authenticate a human, independently attest which model answered or audit the parent session's bill. Project commands execute code, and live reviews may send source and test output to Claude and consume plan usage. Use a sandbox for untrusted work. Keep raw reviews, command logs and trial directories private. Publishing or deploying is not part of the workflow.
+**Isolation is about context, not operating-system permissions.** The driver gives each fresh, non-fork agent a fixed brief, a disposable Git copy and a one-use response path. Native agents can still receive host instructions and run tools as your user. The ledger binds reviews to the local launcher, brief, snapshot and evidence. It cannot authenticate a human, independently attest which model answered or audit the parent session's bill. Project commands execute code, and live reviews can send source and test output to your configured provider. Use a sandbox for untrusted work. Keep raw reviews, command logs and trial directories private. Publishing or deploying is not part of the workflow.
 
 ## Project guide
 

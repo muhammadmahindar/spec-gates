@@ -7,7 +7,7 @@
 # - Refuses to run if <report> or <report>.log already exists (a retry gets a new report name),
 #   if <report> is not in a <SPEC_DIR>/<change>/reviews/ folder of this repository, if the
 #   snapshot has no <SPEC_DIR> folder, or, for any report not named 0-ready*, if the ledger has no
-#   passing 0-ready* run with the same reviewer command and subscription policy.
+#   passing 0-ready* run with the same reviewer command and review policy.
 # - Copies the brief and input files before hashing them, and checks them again before the
 #   reviewer starts and after it ends, so the record matches what the reviewer read.
 # - Builds a scratch copy that is its own git repository. With --base it holds two commits, the
@@ -132,7 +132,7 @@ for n in $extra_env; do
   [[ $n =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || die "ENV in $spec_dir/goldfish.conf holds a bad variable name: $n"
   ! passed_var "$n" || die "ENV in $spec_dir/goldfish.conf names $n, which goldfish.sh already sets or passes"
   case "$n" in
-    ANTHROPIC_*|CLAUDE_*|CLAUDECODE*|AWS_*|AZURE_*|GOOGLE_*|VERTEX_*|CLOUD_ML_*|GOLDFISH_*|*PROXY|*proxy|SSL_CERT_FILE|NODE_EXTRA_CA_CERTS|NODE_OPTIONS|BASH_ENV|ENV|LD_*|DYLD_*) die "ENV may not override the subscription launcher" ;;
+    ANTHROPIC_*|CLAUDE_*|CLAUDECODE*|AWS_*|AZURE_*|GOOGLE_*|VERTEX_*|CLOUD_ML_*|GOLDFISH_*|*PROXY|*proxy|SSL_CERT_FILE|NODE_EXTRA_CA_CERTS|NODE_OPTIONS|BASH_ENV|ENV|LD_*|DYLD_*) die "ENV may not override the review launcher" ;;
   esac
   [ "$n" != VIRTUAL_ENV ] || die "ENV in $spec_dir/goldfish.conf names VIRTUAL_ENV, which points into the main tree"
 done
@@ -141,7 +141,7 @@ if [ -n "$conf" ]; then conf_sha=$(git -C "$main" cat-file -p "$snap_tree:$spec_
 native=${SPEC_GATES_NATIVE_QUEUE:-}
 if [ -n "$native" ]; then
   [ -d "$native" ] && [ ! -e "$native/abort" ] || die "native session is closed"
-  [ -z "$model" ] || die "native reviews inherit the active model; leave MODEL empty"
+  [ -z "$model" ] || die "native model selection belongs to the host; leave MODEL empty"
   cmd_path="$here/goldfish.sh"
   settings="$here/session.py"
   args=(request "$native")
@@ -157,8 +157,8 @@ else
 fi
 cmd_sha=$(sha "$cmd_path") || die "missing reviewer command"
 settings_sha=$(sha "$settings") || die "missing review policy"
-review_python=$(python3 -I -c 'import sys; print(sys.executable)') || die "Python 3 is required for the subscription check"
-[ -x "$review_python" ] || die "cannot resolve the subscription check interpreter"
+review_python=$(python3 -I -c 'import sys; print(sys.executable)') || die "Python 3 is required for the review launcher"
+[ -x "$review_python" ] || die "cannot resolve the review interpreter"
 ledger="$reviews/goldfish-runs.tsv"
 ready=0
 case "${report##*/}" in
@@ -168,7 +168,7 @@ case "${report##*/}" in
       die "a ready run needs --no-setup with no base, diffs, chain or input files"
     ;;
   *) awk -F'\t' -v c="$cmd_sha" -v s="$settings_sha" 'NR > 1 && $2 ~ /(^|\/)0-ready[^\/]*$/ && $3 == "ok" && $14 == c && $15 == s { f = 1 } END { exit !f }' "$ledger" 2>/dev/null \
-       || die "no passing 0-ready run in $ledger used this reviewer command and subscription policy; run a new ready run first" ;;
+       || die "no passing 0-ready run in $ledger used this reviewer command and review policy; run a new ready run first" ;;
 esac
 
 input_srcs=()
@@ -433,7 +433,9 @@ echo "== reviewer exit $rc $(date -u +%FT%TZ)" >>"$log"
 ! timed_out || fail timeout "reviewer timed out after ${timeout}s"
 [ "$(seal)" = "$sealed" ] || fail tampered "the brief or an input file changed while the reviewer ran"
 [ "$rc" -ne 79 ] || fail session-stopped "native session stopped; no fallback"
-[ "$rc" -ne 78 ] || fail subscription-required "Claude subscription required; sign in with /login and check /status. No API fallback."
+if [ -z "$native" ] && [ "$rc" -eq 78 ]; then
+  fail subscription-required "Claude subscription required; sign in with /login and check /status. No API fallback."
+fi
 [ "$rc" -eq 0 ] || fail "exit-$rc" "reviewer exited $rc"
 [ -s "$work/report.tmp" ] || fail empty "reviewer returned nothing"
 last=$(awk 'NF { l = $0 } END { print l }' "$work/report.tmp" | tr -d '\r*_`#> .')
