@@ -21,7 +21,8 @@ PROFILE = ('project.json', 'RULES.md', 'goldfish.conf')
 
 
 def fingerprint():
-    paths = [HERE / name for name in ('engine.py', 'engine_files.py', 'engine_review.py', 'snap.sh', 'goldfish.sh', 'brief.py')]
+    paths = [HERE / name for name in ('engine.py', 'engine_files.py', 'engine_review.py', 'snap.sh',
+                                      'goldfish.sh', 'ledger.py', 'brief.py')]
     paths += [HERE.parent / 'references' / name for name in ('engine-review.md', 'engineering-standards.md', 'reviewer-briefs.md')]
     return digest(encode([digest(path.read_bytes()) for path in paths]))
 
@@ -46,6 +47,25 @@ def save_state(folder, state):
 def file_hash(path):
     require(path.is_file() and not path.is_symlink(), f'missing or linked evidence: {path}')
     return digest(path.read_bytes())
+
+
+def mutation_key(edit):
+    require(isinstance(edit, list) and len(edit) in (3, 4), 'invalid manual mutation')
+    return digest(encode(edit[:3]))
+
+
+def fix_evidence(project, phase, mutations, claims):
+    if phase == 'RULES':
+        if project.get('mutation', 'manual') == 'manual' and project.get('sample'):
+            project = dict(project, sample=sorted(map(mutation_key, project['sample'])))
+        return digest(encode(project))
+    if mutations is None:
+        return None
+    edits = {}
+    for edit in mutations:
+        key = mutation_key(edit)
+        edits[key] = text(edit[3]) if len(edit) == 4 and key in claims else None
+    return digest(encode(edits))
 
 
 class Change:
@@ -74,11 +94,12 @@ class Change:
             require(digest(self.ledger.read_bytes()[:s['ledger_size']]) == s['ledger'], 'earlier ledger changed')
         if s.get('done_hash'):
             require(file_hash(self.done) == s['done_hash'], 'done record changed')
-        if s.get('project') and s['phase'] != 'RULES':
+        pinned = s['clean'] or s.get('active') or s.get('pending') or s.get('blocked')
+        if s.get('project') and (s['phase'] != 'RULES' or pinned or s.get('prior_rules')):
             require(file_hash(self.profile) == s['project'], 'project rules changed; owner approval and new rules gate required')
-        if s.get('design') and (s['phase'] != 'PLAN' or s.get('active') or s.get('pending')):
+        if s.get('design') and (s['phase'] != 'PLAN' or pinned):
             require(file_hash(self.design) == s['design'], 'design changed; stop and re-gate, do not continue')
-        if s.get('edits_hash') and (s.get('pending') or s.get('active')):
+        if s.get('edits_hash') and pinned:
             task = s['tasks'][-1][0]
             require(file_hash(self.records / f'{task}.json') == s['edits_hash'], 'mutation inputs changed during review')
 
@@ -120,7 +141,7 @@ class Change:
 
     def question(self, reason, action, snapshot):
         self.seal()
-        key = digest(encode([action, reason, snapshot, self.s['history'], self.s['sealed']]))[:16]
+        key = digest(encode([action, reason, snapshot, self.s.get('project'), self.s['history'], self.s['sealed']]))[:16]
         self.s['pending'] = {'reason': reason, 'action': action, 'snapshot': snapshot, 'id': key}
         self.save()
         return self.waiting()
@@ -139,7 +160,8 @@ class Change:
         action = p['action']
         del s['pending']
         if action in ('replace-policy', 'adopt-policy'):
-            s['prior_rules'] = digest(encode(json.loads(read(self.profile))))
+            require(file_hash(self.profile) == s['project'], 'project changed during approval')
+            s['prior_rules'] = s['project']
             s['rules_written'] = action == 'replace-policy'
         elif action == 'accept-baseline':
             s['baseline_accepted'] = s['baseline_key']
@@ -162,9 +184,9 @@ class Change:
             return f'CONTINUE {self.folder.name}: resume the same round with run; no edits or approvals yet.'
         if s.get('fixes'):
             return 'FIX ' + s['phase'] + ': ' + s['history'][-1]
+        if s['clean']:
+            return f'Run the {s["phase"]} confirmation round without changing any inputs.'
         if s['phase'] == 'PLAN':
-            if s['clean']:
-                return 'Run the confirmation round without changing the design.'
             return 'Write ' + str(self.design) + ' and run again.'
         if s['phase'] in ('RED', 'BUILD'):
             task = s['tasks'][-1][0]
@@ -220,7 +242,7 @@ class Change:
             path = self.records / f'{stem}-take{n}-{extension}'
         return path
 
-    def inputs(self, phase, snapshot, stem, project):
+    def inputs(self, phase, snapshot, stem, project, mutations):
         s = self.s
         if phase == 'RULES':
             return [self.records / s['baseline']]
@@ -232,15 +254,6 @@ class Change:
             if phase == 'RED':
                 check_suite(project, snapshot, out, 'red')
                 return [out]
-            manual = project.get('mutation', 'manual') == 'manual'
-            mutations = None
-            if manual:
-                source = self.records / f'{task}.json'
-                edits_hash = file_hash(source)
-                if s['clean']:
-                    require(edits_hash == s['edits_hash'], 'mutation edits changed during confirmation')
-                s['edits_hash'] = edits_hash
-                mutations = json.loads(read(source))
             production = sorted(changed(s['tasks'][-1][1], snapshot).intersection(s['schedule'][len(s['tasks']) - 1]['files']))
             targets = s['schedule'][len(s['tasks']) - 1].get('proofs', [])
             result, claims = check_suite(project, snapshot, out, 'build', mutations, production, targets)
@@ -285,7 +298,8 @@ class Change:
         lines = ['# Done', '| Requirement | Core? | Task | Expected proof | Reviewer result | Reviewer evidence |', '|---|---|---|---|---|---|']
         for row, (mark, proof) in self.s['mapping'].items():
             result, evidence = results.get(row, ('', ''))
-            lines.append('| ' + ' | '.join(map(clean, [row, mark, proof.split('/')[0], proof, result, evidence])) + ' |')
+            owners = dict.fromkeys(pair.partition('/')[0] for pair in proof.split(', '))
+            lines.append('| ' + ' | '.join(map(clean, [row, mark, ', '.join(owners), proof, result, evidence])) + ' |')
         return '\n'.join(lines) + '\n'
 
     def check_scope(self, phase, start, snapshot):
@@ -314,19 +328,22 @@ class Change:
         stem = f'{gate}-r{s["round"]}'
         if phase == 'RULES' and not self.profile.exists():
             return 'Write ' + str(self.profile) + ' and run again.'
-        project = json.loads(read(self.profile))
-        if phase == 'RULES':
+        require(not self.profile.is_symlink(), 'linked project profile')
+        profile = self.profile.read_bytes()
+        project_hash = digest(profile)
+        if s.get('prior_rules') or phase != 'RULES' or s['clean']:
+            require(project_hash == s['project'], 'project rules changed; owner approval and new rules gate required')
+        project = json.loads(profile.decode('utf-8'))
+        if phase == 'RULES' and not s['clean']:
             documents = project_files(project, self.specs)
             require(s['size'] == 'S' or project.get('proofs'), 'M and L changes need named project proofs')
-            if s.get('prior_rules') and digest(encode(project)) != s['prior_rules']:
-                raise ValueError('approved rules changed; owner decision required before a new rules gate')
-            s['project'] = file_hash(self.profile)
+            s['project'] = project_hash
             for path, value in documents.items():
                 if path.exists() and not s.get('rules_written'):
                     require(read(path) == value, 'existing rules differ; do not overwrite, use the migration protocol')
                 write(path, value)
             s['rules_written'] = True
-        if phase == 'PLAN':
+        if phase == 'PLAN' and not s['clean']:
             if not self.design.exists():
                 return self.next_action()
             design = json.loads(read(self.design))
@@ -336,32 +353,48 @@ class Change:
             for path, value in docs.items():
                 write(path, value)
             s.update(design=file_hash(self.design), schedule=design['tasks'], mapping=mapping)
-            decisions = design.get('unverified', []) + design.get('after_release', [])
-            if decisions and s.get('accepted_design') != s['design']:
-                return self.question('Accept these unverified or after-release checks: ' + str(decisions), 'restrictions', snap('take'))
-        if phase == 'BUILD' and project.get('mutation', 'manual') == 'manual' and not (self.records / (s['tasks'][-1][0] + '.json')).is_file():
-            return self.next_action()
+        mutations = None
+        if phase == 'BUILD' and project.get('mutation', 'manual') == 'manual':
+            source = self.records / (s['tasks'][-1][0] + '.json')
+            if not source.is_file():
+                return self.next_action()
+            require(not source.is_symlink(), f'linked evidence: {source}')
+            data = source.read_bytes()
+            if s['clean']:
+                require(digest(data) == s['edits_hash'], 'mutation edits changed during confirmation')
+            s['edits_hash'] = digest(data)
+            mutations = json.loads(data.decode('utf-8'))
         snapshot = snap('take')
         base = s['tasks'][-1][1] if phase in ('RED', 'BUILD') else s['approved']
         self.check_scope(phase, base, snapshot)
+        if s.get('fixes'):
+            for age, (prior, tree, inputs, claims) in enumerate(reversed(s['rejected'])):
+                if phase != 'RULES' and changed(tree, snapshot):
+                    continue
+                if inputs != fix_evidence(project, phase, mutations, claims):
+                    continue
+                require(age > 0, 'fix the open issues before requesting a re-check')
+                s['blocked'] = f'repeated inputs rejected at {prior}; owner or re-gate required'
+                self.save()
+                return self.next_action()
+        elif s['clean']:
+            require(not changed(s['last'], snapshot), 'confirmation must review unchanged artifacts')
+        if phase == 'PLAN' and not s['clean']:
+            decisions = design.get('unverified', []) + design.get('after_release', [])
+            if decisions and s.get('accepted_design') != s['design']:
+                return self.question('Accept these unverified or after-release checks: ' + str(decisions), 'restrictions', snapshot)
         if phase == 'RULES' and (s.get('baseline_round') != stem or s.get('baseline_profile') != s['project']):
             stop = self.baseline(project, snapshot, stem)
             if stop:
                 return stop
-        if s.get('fixes'):
-            evidence_changed = False
-            if phase == 'BUILD' and 'edits_hash' in s:
-                edits = self.records / (s['tasks'][-1][0] + '.json')
-                evidence_changed = file_hash(edits) != s['edits_hash']
-            require(changed(s['last'], snapshot) or evidence_changed, 'fix the open issues before requesting a re-check')
-        elif s['clean']:
-            require(not changed(s['last'], snapshot), 'confirmation must review unchanged artifacts')
-        files = self.inputs(phase, snapshot, stem, project)
+        files = self.inputs(phase, snapshot, stem, project, mutations)
+        claims = [mutation_key(edit) for i, edit in enumerate(mutations or [], 1) if f'M{i}' in s['claims']]
+        evidence = fix_evidence(project, phase, mutations, claims)
         pinned = list(files)
         if phase == 'DONE':
             pinned.append(self.records / s['chain'])
         s['active'] = {'snapshot': snapshot, 'base': base, 'stem': stem, 'gate': gate, 'files': [str(f) for f in files],
-                     'pins': {str(f): file_hash(f) for f in pinned}}
+                     'evidence': evidence, 'claims': claims, 'pins': {str(f): file_hash(f) for f in pinned}}
         self.save()
 
     def checkpoint(self):
@@ -446,11 +479,13 @@ class Change:
         s['receipt'] = [gate, base, 'PASS', s['round'], snapshot, 'reviews/' + gatefile.name]
         del s['active']
         print(s['history'][-1], flush=True)
-        if stop or (fixes and phase in ('DRIFT', 'AUDIT', 'DONE')):
+        locked_rules = phase == 'RULES' and s.get('prior_rules')
+        if stop or (fixes and (locked_rules or phase in ('DRIFT', 'AUDIT', 'DONE'))):
             s['blocked'] = 'owner or re-gate required; ' + gatefile.name
             self.save()
             return self.next_action()
         if fixes:
+            s.setdefault('rejected', []).append([stem, snapshot, a['evidence'], a['claims']])
             s.update(clean=0, fixes=fixes, previous={'snapshot': snapshot, 'fixes': fixes, 'sources': sources})
             s['round'] += 1
             s['fix_rounds'] += 1
@@ -491,6 +526,7 @@ class Change:
         s = self.s
         phase = s['phase']
         s['gates'].append(s['receipt'])
+        s.pop('rejected', None)
         s.update(approved=s['last'], clean=0, round=1, fix_rounds=0, limit=s['max_rounds'])
         if phase == 'RULES':
             s['phase'] = 'PLAN'
@@ -546,7 +582,13 @@ class Change:
                 if wait:
                     return wait
             phase = s['phase']
-            result = self.run_round(budget)
+            automatic = batch is None and phase == 'PLAN' and s['size'] in ('M', 'L')
+            before = s['count']
+            result = self.run_round(Budget(max(4, s['jobs'])) if automatic else budget)
+            if automatic and s.get('active'):
+                require(s['count'] > before, 'planning checkpoint made no progress')
+                print(f'{s["active"]["stem"]}: checkpoint saved ({s["count"]} reviewer runs total)', flush=True)
+                continue
             if result:
                 return result
             if phase != s['phase'] and s['phase'] in ('PLAN', 'RED', 'BUILD'):
@@ -568,14 +610,17 @@ def start(specs, args):
                 prior = old['project']
                 break
     profile = specs / 'project.json'
-    adopt = not prior and profile.exists()
-    replace = bool(prior and file_hash(profile) != prior)
+    current = file_hash(profile) if prior or profile.exists() else None
+    adopt = not prior and current is not None
+    replace = bool(prior and current != prior)
     (folder / 'reviews').mkdir(parents=True)
     state = {'request': text(args.request), 'phase': 'RULES', 'size': args.size, 'jobs': args.jobs, 'decide': args.decide, 'kit': fingerprint(),
            'plan_clean': args.clean or 2, 'other_clean': args.clean or 1, 'limit': args.max_rounds, 'max_rounds': args.max_rounds,
            'round': 1, 'clean': 0, 'fix_rounds': 0, 'history': [], 'decisions': [], 'gates': [], 'tasks': [], 'sealed': {}}
+    if current:
+        state['project'] = current
     if prior:
-        state['prior_rules'] = digest(encode(json.loads(read(specs / 'project.json'))))
+        state['prior_rules'] = prior
     change = Change(folder, state)
     write(change.status, '# ' + folder.name + '\n')
     snapshot = snap('take')

@@ -1,6 +1,9 @@
 .DS_Store
 __pycache__/
-/.eval-runs/
+*.pyc
+*.log
+goldfish-runs.tsv
+.eval-runs/
 /evals/runs/
 /specs/*/reviews/
 .env

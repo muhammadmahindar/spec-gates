@@ -4,6 +4,7 @@ import os
 import re
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 from contextlib import suppress
@@ -139,13 +140,19 @@ def design_files(design, request, folder, proofs=()):
     plan += ['## Rules check', 'All project rules apply. No exceptions.']
     checks = ['# Test plan', '## Risk sweep', text(design['risks']), '## Cases']
     for key, case in cases.items():
+        require(set(case) <= {'covers', 'check', 'proofs'}, f'{key}: expected covers, check and optional proofs')
         covers = strings(case['covers'], 'covers')
         require(re.fullmatch('C[0-9]+', key) and covers and set(covers) <= rows.keys(), f'bad case or coverage: {key}')
         checks.append(f'- {key} ({", ".join(covers)}): ' + text(case['check']))
+        if 'proofs' in case:
+            needed = strings(case['proofs'], f'{key} proofs')
+            require(set(needed) <= set(proofs), f'{key}: unknown proofs: {sorted(set(needed) - set(proofs))}')
+            checks.append('  Required proofs: ' + (', '.join(needed) or 'full suite only'))
     checks += ['## Existing tests', 'Preserve all existing checks. No weakening or deletion.']
     mapping = {k: [] for k in rows}
     schedule = ['# Tasks']
-    done, used, assigned_proofs = set(), set(), set()
+    owners = {}
+    done, assigned_proofs = set(), set()
     for i, task in enumerate(tasks, 1):
         key = f'T{i}'
         require(task['id'] == key and set(strings(task['depends'], 'depends')) <= done, f'invalid dependency order for {key}')
@@ -156,22 +163,31 @@ def design_files(design, request, folder, proofs=()):
         require(files and tests and not set(files).intersection(tests), 'name distinct production and test paths')
         for path in files + tests:
             require(folder.parent not in Path(relative(path)).parents, 'task cannot change the records')
+        targets = strings(task.get('proofs', []), f'{key} proofs')
+        available = set(targets)
+        require(available <= set(proofs), f'{key}: unknown proof command')
+        require(not proofs or targets, f'{key}: name at least one relevant proof')
         for case in ids:
+            missing = set(cases[case].get('proofs', [])) - available
+            require(not missing, f'{case}: {key} cannot supply required proofs: {sorted(missing)}')
+            owners.setdefault(case, {})[key] = available
             for row in cases[case]['covers']:
                 mapping[row].append(f'{key}/{case}')
         done.add(key)
-        used.update(ids)
-        targets = strings(task.get('proofs', []), 'proofs')
-        require(set(targets) <= set(proofs), f'{key}: unknown proof command')
-        require(not proofs or targets, f'{key}: name at least one relevant proof')
-        assigned_proofs.update(targets)
+        assigned_proofs.update(available)
         schedule += [f'- **{key}**: ' + text(task['goal']), '  Tests first: ' + ', '.join(ids) + ' in ' + ', '.join(tests),
                      '  Additional proof: ' + (', '.join(targets) or 'none'),
                      '  Production: ' + ', '.join(files), '  Depends on: ' + (', '.join(task['depends']) or 'none'),
                      '  Done when: listed tests and acceptance cases pass, no new failures, every changed-line mutant killed or independently claimed.']
     require(assigned_proofs == set(proofs), f'unassigned proofs: {sorted(set(proofs) - assigned_proofs)}')
+    for case, assignments in owners.items():
+        if proofs and len(assignments) > 1 and 'proofs' not in cases[case]:
+            require(set.intersection(*assignments.values()),
+                    f'{case}: {", ".join(assignments)} have no common proof; split the case, assign it where '
+                    'all its proofs run, or declare case proofs: [] if the full suite alone proves it')
     missing = [key for key in rows if not mapping[key]]
-    require(not missing and used == cases.keys(), f'incomplete coverage: {missing}; unassigned cases {set(cases)-used}')
+    unused = sorted(cases.keys() - owners.keys())
+    require(not missing and not unused, f'incomplete coverage: {missing}; unassigned cases {unused}')
     documents = {folder / name: '\n'.join(lines) + '\n' for name, lines in zip(ARTIFACTS, [spec, plan, schedule, checks])}
     return documents, {k: [marks[k], ', '.join(v)] for k, v in mapping.items()}
 
@@ -180,7 +196,12 @@ def execute(cmd, cwd, timeout, stdin=b'', setup=False):
     env = {key: value for key, value in os.environ.items() if key in ('HOME', 'USER', 'PATH', 'LANG', 'SHELL', 'TMPDIR', 'TZ') or key.startswith('LC_')}
     if setup:
         env['GOLDFISH_MAIN'] = str(Path.cwd())
-    with subprocess.Popen(['bash', '-eo', 'pipefail', '-c', cmd], cwd=cwd, env=env, stdin=subprocess.PIPE,
+    args = ['bash', '-eo', 'pipefail', '-c', cmd]
+    cancel = os.environ.get('SPEC_GATES_CANCEL_FILE')
+    if cancel:
+        require(not Path(cancel).exists(), 'project check cancelled')
+        args = [sys.executable, '-I', '-B', HERE / 'engine_files.py', str(os.getpid()), cancel, *args]
+    with subprocess.Popen(args, cwd=cwd, env=env, stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True) as p:
         try:
             out, _ = p.communicate(input=stdin, timeout=timeout)
@@ -188,6 +209,7 @@ def execute(cmd, cwd, timeout, stdin=b'', setup=False):
             with suppress(ProcessLookupError):
                 os.killpg(p.pid, signal.SIGKILL)
             raise
+    require(not cancel or not Path(cancel).exists(), 'project check cancelled')
     return p.returncode, out
 
 
@@ -275,3 +297,25 @@ def check_suite(project, snapshot, output, kind, mutations=None, production=(), 
                 results['restore'] = command('restore', project['commands']['test'], copy(tmp))[0]
         log(f'total seconds={time.monotonic()-timer:.3f}')
     return results, claims
+
+
+def supervised_command(parent, closed, command):
+    require(os.getsid(0) == os.getpid(), 'supervised command needs its own session')
+    if os.getppid() != parent or closed.exists():
+        return 124
+    child = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    try:
+        while os.getppid() == parent and not closed.exists():
+            try:
+                output, _ = child.communicate(timeout=0.25)
+                sys.stdout.buffer.write(output)
+                return child.returncode
+            except subprocess.TimeoutExpired:
+                continue
+    finally:
+        if child.returncode is None or os.getppid() != parent or closed.exists():
+            os.killpg(os.getpid(), signal.SIGKILL)
+
+
+if __name__ == '__main__':
+    sys.exit(supervised_command(int(sys.argv[1]), Path(sys.argv[2]), sys.argv[3:]))

@@ -86,6 +86,7 @@ case "\$mode" in
   noend) echo report cut short; exit 0 ;;
   onlyend) echo 'END OF REVIEW'; exit 0 ;;
   empty) exit 0 ;;
+  expired) exit 124 ;;
   *) echo report ;;
 esac
 printf '\nEND OF REVIEW\n'
@@ -642,9 +643,50 @@ check "a goldfish.sh killed during setup still records the run" "$(last_row $R/k
 
 check "each ledger row holds the sha256 of the ledger before it" "$(chain_breaks $R/goldfish-runs.tsv)" "0"
 mode brief
-for i in 1 2 3 4 5 6; do gf --no-setup $R/r-brief.md "$R/par-$i.md" "$snap" >/dev/null 2>&1 & done
-wait
+reviewers=()
+for i in 1 2 3 4 5 6; do
+  gf --no-setup $R/r-brief.md "$R/par-$i.md" "$snap" >/dev/null 2>&1 &
+  reviewers+=("$!")
+done
+errors=0
+for gp in "${reviewers[@]}"; do wait "$gp" || errors=$((errors + 1)); done
+check "every parallel reviewer exits successfully" "$errors" "0"
+check "each parallel report is recorded exactly once" "$(cut -f2 $R/goldfish-runs.tsv | grep '/par-' | sort)" "$(printf '%s\n' "$R"/par-{1,2,3,4,5,6}.md)"
 check "reviewers that finish together keep the ledger chain whole" "$(chain_breaks $R/goldfish-runs.tsv):$(grep -c '^time' $R/goldfish-runs.tsv)" "0:1"
+
+mode ready
+bad_records=specs/002-x/reviews
+mkdir -p "$bad_records/goldfish-runs.tsv"
+gf --no-setup $R/0-ready-brief.md "$bad_records/0-ready-report.md" "$snap" >/dev/null 2>&1
+check "a successful reply cannot mask a failed ledger write" "$?" "2"
+mode brief
+mkdir -p "$T/no-move"
+for rc in 1 0; do
+  printf '#!/bin/sh\nexit %s\n' "$rc" > "$T/no-move/mv"
+  chmod +x "$T/no-move/mv"
+  missing="$R/missing-report-$rc.md"
+  PATH="$T/no-move:$PATH" gf --no-setup $R/r-brief.md "$missing" "$snap" >/dev/null 2>&1
+  check "a missing report is recorded but cannot count as success (move exit $rc)" "$?:$(last_row "$missing" 3,4)" "$(printf '2:not-run\tnone')"
+done
+check "a missing report does not break the ledger chain" "$(chain_breaks $R/goldfish-runs.tsv)" "0"
+
+mkdir -p "$T/late"
+cat > "$T/late/python3" <<'EOF'
+#!/usr/bin/env bash
+"$REAL_PYTHON" "$@" || exit $?
+case "$2" in */ledger.py) kill -TERM "$PPID" && touch "$SENT" ;; esac
+EOF
+chmod +x "$T/late/python3"
+real_python=$(command -v python3)
+for late in expired brief; do
+  mode "$late"
+  late_report="$R/late-$late.md"
+  if [ "$late" = expired ]; then expected=1:exit-124; else expected=0:ok; fi
+  REAL_PYTHON="$real_python" SENT="$T/late/$late" PATH="$T/late:$PATH" gf --no-setup $R/r-brief.md "$late_report" "$snap" >/dev/null 2>&1
+  rc=$?
+  check "late TERM preserves the $late outcome and recorded bytes" "$rc:$(last_row "$late_report" 3):$(sha "$late_report"):$([ -f "$T/late/$late" ] && printf sent)" "$expected:$(last_row "$late_report" 4):sent"
+done
+check "late signals leave a single intact row per review" "$(grep -c '/late-' $R/goldfish-runs.tsv):$(chain_breaks $R/goldfish-runs.tsv)" "2:0"
 
 echo "== brief.py"
 BP="$S/brief.py"

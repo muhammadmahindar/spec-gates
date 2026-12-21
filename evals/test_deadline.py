@@ -53,6 +53,19 @@ print(json.dumps({'result':'ready', 'is_error':False}))
         self.assertEqual(self.invoke(10, 0).returncode, 124)
         self.assertFalse((self.root / 'started').exists())
 
+    def test_last_slot_is_usable_and_only_refusal_marks_the_limit(self):
+        (self.root / 'review-limit').write_text('1')
+        marker = self.root / 'review-limit-reached'
+        self.assertEqual(self.invoke(10, 0).returncode, 0)
+        self.assertFalse(marker.exists())
+        pid = (self.root / 'started').read_bytes()
+        refusal = self.invoke(10, 0)
+        self.assertNotEqual(refusal.returncode, 0)
+        self.assertIn('limit of 1', refusal.stderr)
+        self.assertTrue(marker.exists())
+        self.assertEqual((self.root / 'started').read_bytes(), pid)
+        self.assertEqual(len(list((self.root / 'usage').iterdir())), 1)
+
     def test_completed_response_is_preserved(self):
         result = self.invoke(5, 0)
         self.assertEqual((result.returncode, result.stdout), (0, 'ready\n'))

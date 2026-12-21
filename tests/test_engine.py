@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 
 KIT = Path(__file__).resolve().parents[1]
@@ -49,7 +50,7 @@ else:
         reply['build']=reply['tests']='passed'
     for key in ['fixes','claims']:
         if key in item: reply[key]={x:'resolved' if key=='fixes' else 'valid' for x in item[key]}
-    if mode=='major' and item['role']=='scope':
+    if (mode=='major' and item['role']=='scope') or (mode=='rules-fix' and item['role']=='rules-check'):
         reply.update(verdict='FIX',findings=[{'severity':'major','where':'plan','problem':'missing constraint','evidence':'no fixture'}])
     if mode=='bad': reply={'verdict':'PASS'}
     if mode=='partial' and 'fixes' in reply: reply['fixes']={k:'partly resolved' for k in item['fixes']}
@@ -98,8 +99,8 @@ class Flow(unittest.TestCase):
     def mode(self, reply):
         (self.path / 'reply').write_text(reply)
 
-    def invoke(self, *cmd, ok=True):
-        result = subprocess.run([sys.executable, CLI, *cmd], cwd=self.repo, env=dict(os.environ, GOLDFISH_CMD=str(self.stub), GOLDFISH_SETTINGS='', SPEC_DIR='specs'), capture_output=True, encoding='utf-8', timeout=150)
+    def invoke(self, *cmd, ok=True, entry=CLI):
+        result = subprocess.run([sys.executable, entry, *cmd], cwd=self.repo, env=dict(os.environ, GOLDFISH_CMD=str(self.stub), GOLDFISH_SETTINGS='', SPEC_DIR='specs'), capture_output=True, encoding='utf-8', timeout=150)
         self.assertEqual(result.returncode == 0, ok, (result.stdout[-800:], result.stderr[-800:]))
         return result.stdout + result.stderr
 
@@ -146,6 +147,123 @@ class Flow(unittest.TestCase):
             f.write('extra = 1\n')
         self.assertIn('changed', self.invoke('verify', self.change.name, ok=False))
 
+    def test_two_clean_rounds_repeat_every_ordinary_gate_and_not_the_audit(self):
+        self.invoke('init', 'signed', '--request', REQUEST, '--decide', 'auto', '--clean', '2', '--jobs', '2')
+        self.project.write_text(json.dumps(PROJECT))
+        self.assertIn('design.json', self.step())
+        self.design()
+        self.assertIn('RED T1', self.step())
+        self.red()
+        self.assertIn('BUILD T1', self.step())
+        self.green()
+        self.assertIn('CONTINUE', self.invoke('run', self.change.name, '--batch', '1'))
+        self.invoke('verify', self.change.name, ok=False)
+        self.assertIn('VERIFIED', self.step())
+        self.assertIn('VERIFIED', self.invoke('verify', self.change.name))
+        expected = {'0-rules': 2, '1-combined': 2, '4a-T1': 2, '4b-T1': 2, '5-drift': 1, '5-audit': 1, '5-done': 2}
+        gates = {f'{gate}-r{i}-gate.md' for gate, rounds in expected.items() for i in range(1, rounds + 1)}
+        self.assertEqual({p.name for p in self.records.glob('*-gate.md')}, gates)
+        self.assertEqual(len((self.records / 'goldfish-runs.tsv').read_bytes().splitlines()) - 1, 21)
+
+    def test_user_confirmation_never_requests_another_edit(self):
+        self.invoke('init', 'signed', '--request', REQUEST, '--decide', 'user', '--clean', '2', '--jobs', '2')
+        self.project.write_text(json.dumps(PROJECT))
+
+        def approve():
+            question = self.step()
+            self.assertIn('APPROVAL', question)
+            key = question.split('APPROVAL ')[-1].split(':')[0]
+            return self.invoke('approve', self.change.name, '--for', key, '--answer', 'yes')
+
+        for phase, action in [('RULES', 'design.json'), ('PLAN', 'RED T1'), ('RED', 'BUILD T1'), ('BUILD', 'DRIFT')]:
+            if phase == 'PLAN':
+                self.design()
+            elif phase == 'RED':
+                self.red()
+            elif phase == 'BUILD':
+                self.green()
+            message = approve()
+            with self.subTest(phase=phase):
+                self.assertIn('confirmation', message)
+                self.assertIn('without changing', message)
+                self.assertIn(message.strip(), self.invoke('status', self.change.name))
+            if phase in ('RULES', 'PLAN'):
+                path = self.project.parent / 'RULES.md' if phase == 'RULES' else self.change / 'spec.md'
+                before = path.read_bytes()
+                path.write_text('changed between confirmations')
+                try:
+                    with self.subTest(generated=phase):
+                        self.assertIn('confirmation', self.step(ok=False))
+                        self.assertEqual(path.read_text(), 'changed between confirmations')
+                finally:
+                    path.write_bytes(before)
+            if phase in ('PLAN', 'BUILD'):
+                path = self.records / ('design.json' if phase == 'PLAN' else 'T1.json')
+                before = path.read_bytes()
+                ledger = (self.records / 'goldfish-runs.tsv').read_bytes()
+                if phase == 'PLAN':
+                    self.design_path(dict(DESIGN, unverified=['New external obligation']))
+                else:
+                    path.unlink()
+                try:
+                    with self.subTest(changed=phase):
+                        error = self.step(ok=False)
+                        self.assertIn('design changed' if phase == 'PLAN' else 'T1.json', error)
+                        self.assertEqual((self.records / 'goldfish-runs.tsv').read_bytes(), ledger)
+                finally:
+                    path.write_bytes(before)
+            self.assertIn(action, approve())
+        self.assertIn('AUDIT', approve())
+        self.assertIn('DONE', approve())
+        self.assertIn('confirmation', approve())
+        self.invoke('verify', self.change.name, ok=False)
+        self.assertIn('VERIFIED', approve())
+        self.assertIn('VERIFIED', self.invoke('verify', self.change.name))
+
+    def test_return_to_a_rejected_plan_stops_before_another_review(self):
+        self.start()
+        self.step()
+        self.design()
+        self.mode('major')
+        self.assertIn('FIX PLAN', self.step())
+        self.design_path(dict(DESIGN, design='Use total for all signed cases.'))
+        self.assertIn('FIX PLAN', self.step())
+        ledger = self.records / 'goldfish-runs.tsv'
+        before = ledger.read_bytes()
+        self.mode('pass')
+        (self.records / 'design.json').write_text(json.dumps(DESIGN, indent=2))
+        for _ in range(2):
+            result = self.step()
+            self.assertIn('STOP:', result)
+            self.assertIn('1-combined-r1', result)
+        self.assertEqual(before, ledger.read_bytes())
+        self.assertFalse(any(self.records.glob('1-combined-r3-*')))
+        self.invoke('verify', self.change.name, ok=False)
+        self.design_path(dict(DESIGN, goal='Different goal'))
+        self.assertIn('design changed', self.step(ok=False))
+
+    def test_auto_fix_extension_needs_a_new_decision_each_time(self):
+        self.invoke('init', 'signed', '--request', REQUEST, '--decide', 'auto', '--max-rounds', '1', '--clean', '2')
+        self.project.write_text(json.dumps(PROJECT))
+        self.step()
+        self.design()
+        self.mode('major')
+        self.assertIn('FIX PLAN', self.step())
+        self.design_path(dict(DESIGN, design='First correction.'))
+        question = self.step()
+        self.assertIn('Authorize one additional fix round', question)
+        key = question.split('APPROVAL ')[-1].split(':')[0]
+        before = (self.records / 'goldfish-runs.tsv').read_bytes()
+        self.assertIn(key, self.step())
+        self.assertEqual(before, (self.records / 'goldfish-runs.tsv').read_bytes())
+        self.invoke('approve', self.change.name, '--for', key, '--answer', 'yes')
+        self.design_path(dict(DESIGN, design='Second correction.'))
+        question = self.step()
+        self.assertIn('Authorize one additional fix round', question)
+        self.assertNotIn(key, question)
+        self.invoke('approve', self.change.name, '--for', key, '--answer', 'yes', ok=False)
+        self.invoke('verify', self.change.name, ok=False)
+
     def test_two_ordered_tasks_in_mixed_mode(self):
         self.start('mixed')
 
@@ -157,7 +275,8 @@ class Flow(unittest.TestCase):
         data = json.loads(json.dumps(DESIGN))
         data['requirements']['R2'] = 'Subtract signed integers, including -3 minus 1.'
         data['cases']['C2'] = {'covers': ['R2'], 'check': 'subtract(-3, 1) is -4'}
-        data['tasks'].append(dict(data['tasks'][0], id='T2', goal='Subtract', cases=['C2'], depends=['T1']))
+        data['tasks'].append(dict(data['tasks'][0], id='T2', goal='Subtract and preserve signed addition',
+                                  cases=['C2', 'C1'], depends=['T1']))
         self.design_path(data)
         self.assertIn('confirmation', grant(self.step()))
         self.assertIn('RED T1', grant(self.step()))
@@ -179,6 +298,9 @@ class Flow(unittest.TestCase):
         first, second = [line.split('|') for line in status.splitlines() if line.startswith(('| T1 |', '| T2 |'))]
         self.assertEqual(first[4], second[2])
         self.assertEqual(status.count('by user:'), 3)
+        done = (self.change / 'done.md').read_text(encoding='utf-8')
+        self.assertIn('| R1 | core | T1, T2 | T1/C1, T2/C1 |', done)
+        self.assertIn('| R2 | core | T2 | T2/C2 |', done)
         self.assertFalse(any(self.records.glob('*paraphrase*')))
 
     def test_large_planning_batches_resume_without_repeating_or_skipping_readers(self):
@@ -201,6 +323,138 @@ class Flow(unittest.TestCase):
             self.invoke('verify', self.change.name, ok=False)
         self.assertEqual(len(after.splitlines()) - 1, 32)
         self.assertEqual(len(list(self.records.glob('1-combined-r*-gate.md'))), 2)
+
+    def large_design(self, decide='auto', jobs=2):
+        self.invoke('init', 'signed', '--request', REQUEST, '--decide', decide, '--size', 'L', '--jobs', str(jobs))
+        proofs = {'library': 'python3 -m unittest -v', 'consumer': 'python3 -m unittest -v'}
+        self.project.write_text(json.dumps(dict(PROJECT, proofs=proofs)))
+        result = self.step()
+        if decide != 'auto':
+            self.assertIn('APPROVAL', result)
+            key = result.split('APPROVAL ')[-1].split(':')[0]
+            result = self.invoke('approve', self.change.name, '--for', key, '--answer', 'yes')
+        self.assertIn('design.json', result)
+        data = json.loads(json.dumps(DESIGN))
+        data['tasks'][0]['proofs'] = ['library', 'consumer']
+        return data
+
+    def test_disjoint_checks_rejected_before_creating_artifacts_or_launching_readers(self):
+        data = self.large_design()
+        data['tasks'][0]['proofs'] = ['library']
+        data['tasks'].append(dict(data['tasks'][0], id='T2', goal='Use totals', proofs=['consumer'], depends=['T1']))
+        data['cases']['C1']['check'] = 'Check all release commands in the finished project.'
+        self.design_path(data)
+        ledger = self.records / 'goldfish-runs.tsv'
+        before = ledger.read_bytes()
+        self.assertIn('C1', self.step(ok=False))
+        data['cases']['C1']['proofs'] = ['consumer']
+        self.design_path(data)
+        self.assertIn('consumer', self.step(ok=False))
+        self.assertEqual(ledger.read_bytes(), before)
+        self.assertFalse((self.change / 'spec.md').exists())
+        self.assertFalse(any(self.records.glob('1-combined-*')))
+        data['cases']['C2'] = {'covers': ['R1'], 'check': 'Check the library contract.', 'proofs': ['library']}
+        data['tasks'][0]['cases'] = ['C2']
+        self.design_path(data)
+        result = self.invoke('run', self.change.name, '--batch', '1')
+        self.assertIn('CONTINUE', result)
+        self.assertEqual(len(ledger.read_bytes().splitlines()), len(before.splitlines()) + 1)
+        self.assertIn('Required proofs: consumer', (self.change / 'test-plan.md').read_text(encoding='utf-8'))
+
+    def test_large_default_checkpoints_without_a_host_turn_per_batch(self):
+        self.design_path(self.large_design())
+        ledger = self.records / 'goldfish-runs.tsv'
+        partial = self.invoke('run', self.change.name, '--batch', '3')
+        self.assertIn('CONTINUE', partial)
+        prefix = ledger.read_bytes()
+        self.assertEqual(len(prefix.splitlines()), 6)
+        interrupt = self.path / 'interrupt.py'
+        interrupt.write_text(f'''import sys
+sys.path.insert(0, {str(CLI.parent)!r})
+from engine import Change, main
+checkpoint = Change.checkpoint
+def halt(change):
+    checkpoint(change)
+    sys.exit('stopped after durable checkpoint')
+Change.checkpoint = halt
+main()
+''', encoding='utf-8')
+        halted = self.invoke('run', self.change.name, entry=interrupt, ok=False)
+        self.assertIn('stopped after durable checkpoint', halted)
+        saved = ledger.read_bytes()
+        self.assertTrue(saved.startswith(prefix))
+        self.assertEqual(len(saved.splitlines()), 10)
+        status = self.invoke('status', self.change.name)
+        self.assertIn('CONTINUE', status)
+        self.assertIn('Reviewer runs: 9', status)
+        self.assertFalse(any(self.records.glob('1-combined-*-gate.md')))
+        self.invoke('verify', self.change.name, ok=False)
+        spec = self.change / 'spec.md'
+        initial = spec.read_bytes()
+        spec.write_bytes(initial + b'changed')
+        self.assertIn('work changed during review', self.step(ok=False))
+        self.assertEqual(ledger.read_bytes(), saved)
+        spec.write_bytes(initial)
+        result = self.step()
+        self.assertTrue(ledger.read_bytes().startswith(saved))
+        self.assertIn('RED T1', result)
+        self.assertNotIn('CONTINUE', result)
+        self.assertIn('checkpoint', result)
+        self.assertTrue(ledger.read_bytes().startswith(prefix))
+        self.assertEqual(len(ledger.read_bytes().splitlines()), 33)
+        self.assertEqual(len(list(self.records.glob('1-combined-r*-gate.md'))), 2)
+        self.assertEqual(len(list(self.records.glob('1-combined-*-report.md'))), 30)
+        self.invoke('verify', self.change.name, ok=False)
+
+    def test_default_planning_stops_at_mixed_owner_decision(self):
+        self.design_path(self.large_design('mixed', jobs=6))
+        message = self.step()
+        self.assertEqual(message.count('checkpoint saved'), 2)
+        self.assertIn('8 reviewer runs total', message)
+        self.assertIn('14 reviewer runs total', message)
+        self.assertIn('APPROVAL', message)
+        self.assertIn('Approve 1-combined-r1', message)
+        ledger = self.records / 'goldfish-runs.tsv'
+        before = ledger.read_bytes()
+        self.assertEqual(len(before.splitlines()) - 1, 15)
+        self.assertIn('APPROVAL', self.step())
+        self.assertEqual(ledger.read_bytes(), before)
+        self.assertFalse(any(self.records.glob('1-combined-r2-*')))
+        self.invoke('verify', self.change.name, ok=False)
+
+    def test_planning_stop_keeps_the_reviewed_design_pinned(self):
+        design = self.large_design()
+        self.design_path(design)
+        self.mode('stop')
+        stopped = self.step()
+        self.assertIn('STOP:', stopped)
+        self.assertNotIn('FIX PLAN', stopped)
+        ledger = self.records / 'goldfish-runs.tsv'
+        before = ledger.read_bytes()
+        self.mode('pass')
+        self.assertIn('STOP:', self.step())
+        self.design_path(dict(design, goal='Change the outcome after the stop'))
+        for action in ('status', 'run', 'verify'):
+            with self.subTest(action=action):
+                self.assertIn('design changed', self.invoke(action, self.change.name, ok=False))
+        self.assertEqual(ledger.read_bytes(), before)
+        self.assertFalse(any(self.records.glob('1-combined-r2-*')))
+
+    def test_automatic_planning_stops_for_findings_then_runs_the_recheck(self):
+        data = self.large_design()
+        self.design_path(data)
+        self.mode('major')
+        first = self.step()
+        self.assertIn('FIX PLAN', first)
+        self.assertIn('checkpoint', first)
+        self.assertFalse(any(self.records.glob('1-combined-r2-*')))
+        self.mode('pass')
+        data['design'] += ' Add the missing constraint.'
+        self.design_path(data)
+        self.assertIn('RED T1', self.step())
+        self.assertTrue((self.records / '1-combined-r2-fix-recheck-scope-report.md').is_file())
+        self.assertEqual(len(list(self.records.glob('1-combined-*-report.md'))), 46)
+        self.assertEqual(len(list(self.records.glob('1-combined-r*-gate.md'))), 3)
 
     def test_batch_rejects_changed_inputs(self):
         self.start()
@@ -321,6 +575,19 @@ class Flow(unittest.TestCase):
         self.invoke('init', 'third', '--request', 'Third', '--decide', 'auto')
         self.assertNotIn('reused', self.invoke('run', '003-third'))
 
+    def test_cancelled_red_does_not_earn_a_failed_test_review(self):
+        self.start()
+        self.step()
+        self.design()
+        self.step()
+        self.red()
+        marker = self.path / 'closed'
+        marker.touch()
+        with patch.dict(os.environ, SPEC_GATES_CANCEL_FILE=str(marker)):
+            self.assertIn('cancelled', self.step(ok=False))
+        self.assertFalse(any(self.records.glob('4a-*-report.md')))
+        self.assertIn('BUILD', self.step())
+
     def test_red_must_fail_and_invalid_mutation_is_recoverable(self):
         self.start()
         self.step()
@@ -344,6 +611,116 @@ class Flow(unittest.TestCase):
         (self.change / 'done.md').write_text('Override')
         self.invoke('verify', self.change.name, ok=False)
 
+    def test_policy_autosave_during_owner_confirmation_cannot_change_the_approved_command(self):
+        self.start()
+        self.step()
+        approved = dict(PROJECT, rules=['Keep prior behavior.'])
+        self.project.write_text(json.dumps(approved))
+        question = self.invoke('init', 'replacement', '--request', 'Another', '--decide', 'auto')
+        decision = question.split('APPROVAL ')[-1].split(':')[0]
+        marker = self.path / 'changed-policy-ran'
+        replacement = dict(approved, commands=dict(PROJECT['commands'], version=f'touch "{marker}"'))
+        entry = self.path / 'autosave.py'
+        entry.write_text(f'''import sys
+from pathlib import Path
+sys.path.insert(0, {str(CLI.parent)!r})
+import engine
+original = engine.changed
+def changed(*args):
+    result = original(*args)
+    Path('specs/project.json').write_text({json.dumps(replacement)!r})
+    return result
+engine.changed = changed
+engine.main()
+''')
+        self.assertIn('project', self.invoke('approve', '002-replacement', '--for', decision, '--answer', 'yes', entry=entry, ok=False))
+        self.assertIn('project', self.invoke('run', '002-replacement', ok=False))
+        self.assertFalse(marker.exists())
+        self.project.write_text(json.dumps(approved))
+        self.invoke('approve', '002-replacement', '--for', decision, '--answer', 'yes')
+        self.project.write_text(json.dumps(replacement))
+        self.assertIn('project', self.invoke('run', '002-replacement', ok=False))
+        self.assertFalse(marker.exists())
+        self.project.write_text(json.dumps(approved))
+        self.assertIn('design.json', self.invoke('run', '002-replacement'))
+
+    def test_ignored_policy_cannot_change_after_owner_question(self):
+        (self.repo / '.gitignore').write_text('specs/project.json\n')
+        self.project.parent.mkdir()
+        self.project.write_text(json.dumps(PROJECT))
+        question = self.invoke('init', 'signed', '--request', REQUEST, '--decide', 'auto')
+        decision = question.split('APPROVAL ')[-1].split(':')[0]
+        self.project.write_text(json.dumps(dict(PROJECT, commands={'test': 'exit 0'})))
+        self.assertIn('project', self.invoke('approve', self.change.name, '--for', decision, '--answer', 'yes', ok=False))
+        self.project.write_text(json.dumps(PROJECT))
+        self.invoke('approve', self.change.name, '--for', decision, '--answer', 'yes')
+        self.assertIn('design.json', self.step())
+
+    def test_unused_baseline_explanation_cannot_buy_another_rules_gate(self):
+        self.start()
+        self.mode('rules-fix')
+        self.assertIn('FIX RULES', self.step())
+        self.project.write_text(json.dumps(dict(PROJECT, sample=[PROJECT['sample'][0] + ['ignored']])))
+        self.assertIn('fix the open issues', self.step(ok=False))
+        self.assertFalse(any(self.records.glob('0-rules-r2-*')))
+        self.project.write_text(json.dumps(dict(PROJECT, rules=['Use total and keep existing behavior.'])))
+        self.mode('pass')
+        self.assertIn('design.json', self.step())
+
+    def test_pinned_rules_finding_requires_a_new_owner_gate(self):
+        self.project.parent.mkdir()
+        self.project.write_text(json.dumps(PROJECT))
+        question = self.invoke('init', 'signed', '--request', REQUEST, '--decide', 'auto')
+        decision = question.split('APPROVAL ')[-1].split(':')[0]
+        self.invoke('approve', self.change.name, '--for', decision, '--answer', 'yes')
+        self.mode('rules-fix')
+        self.assertIn('STOP:', self.step())
+        self.mode('pass')
+        self.assertIn('STOP:', self.step())
+        self.assertFalse(any(self.records.glob('0-rules-r2-*')))
+        self.invoke('verify', self.change.name, ok=False)
+
+    def test_rejected_plan_cycle_precedes_repeat_owner_question(self):
+        self.start()
+        self.step()
+        original = dict(DESIGN, unverified=['External constraint'])
+        self.design_path(original)
+        question = self.step()
+        decision = question.split('APPROVAL ')[-1].split(':')[0]
+        self.invoke('approve', self.change.name, '--for', decision, '--answer', 'yes')
+        self.mode('major')
+        self.assertIn('FIX PLAN', self.step())
+        changed = dict(original, design='Use the existing function.')
+        self.design_path(changed)
+        question = self.step()
+        decision = question.split('APPROVAL ')[-1].split(':')[0]
+        self.invoke('approve', self.change.name, '--for', decision, '--answer', 'yes')
+        self.assertIn('FIX PLAN', self.step())
+        self.design_path(original)
+        self.assertIn('STOP:', self.step())
+        self.assertFalse(any(self.records.glob('1-combined-r3-*')))
+
+    def test_claim_cycles_stop_even_when_workflow_records_are_ignored(self):
+        (self.repo / '.gitignore').write_text('specs/*/reviews/\nspecs/*/status.md\n')
+        self.project.parent.mkdir()
+        (self.project.parent / 'README.md').write_text('Review records are local.')
+        self.start()
+        self.step()
+        self.design()
+        self.step()
+        self.red()
+        self.step()
+        self.green()
+        edits = self.records / 'T1.json'
+        killed = json.loads(edits.read_bytes())[0]
+        self.mode('invalid')
+        for i, claim in enumerate(('unsupported', 'different claim', 'unsupported')):
+            survivor = ['lib.py', 'return total(x, y)', 'return total(y, x)', claim]
+            edits.write_text(json.dumps([killed, survivor] if i < 2 else [survivor, killed]))
+            self.assertIn('FIX BUILD' if i < 2 else 'STOP:', self.step())
+        self.assertIn('4b-T1-r1', self.step())
+        self.assertFalse(any(self.records.glob('4b-T1-r3-*')))
+
     def test_invalid_claim_blocks_and_a_new_claim_gets_rechecked(self):
         self.start()
         self.step()
@@ -353,12 +730,19 @@ class Flow(unittest.TestCase):
         self.step()
         self.green()
         edits = self.records / 'T1.json'
-        edits.write_text(json.dumps([['lib.py', 'return total(x, y)', 'return total(y, x)', 'unsupported']]))
+        killed = json.loads(edits.read_text())[0]
+        survivor = ['lib.py', 'return total(x, y)', 'return total(y, x)', 'unsupported']
+        edits.write_text(json.dumps([killed, survivor]))
         self.mode('invalid')
         self.assertIn('FIX BUILD', self.step())
         self.step(ok=False)
+        before = (self.records / 'goldfish-runs.tsv').read_bytes()
+        for same in ([killed, survivor], [killed, survivor[:3] + [' unsupported ']], [killed + ['ignored'], survivor]):
+            edits.write_text(json.dumps(same, indent=2))
+            self.assertIn('fix the open issues', self.step(ok=False))
+            self.assertEqual((self.records / 'goldfish-runs.tsv').read_bytes(), before)
         self.mode('pass')
-        edits.write_text(json.dumps([['lib.py', 'return total(x, y)', 'return total(y, x)', 'integer addition commutes']]))
+        edits.write_text(json.dumps([killed, survivor[:3] + ['integer addition commutes']]))
         self.assertIn('VERIFIED', self.step())
         self.assertTrue((self.records / '4b-T1-r2-fix-recheck-correctness-report.md').is_file())
 
@@ -450,6 +834,37 @@ class Flow(unittest.TestCase):
 
     def design_path(self, data):
         (self.records / 'design.json').write_text(json.dumps(data))
+
+    def test_scope_and_local_context_are_reviewed_without_an_owner_exception(self):
+        self.start()
+        self.step()
+        limits = 'Local calculation only; no changes to downstream tools.'
+        context = 'The checks run on the installed runtime.'
+        self.design_path(dict(DESIGN, limits=limits, context=context))
+        self.assertIn('RED', self.step())
+        self.assertIn(limits, (self.change / 'spec.md').read_text(encoding='utf-8'))
+        self.assertIn(context, (self.change / 'plan.md').read_text(encoding='utf-8'))
+        self.assertTrue((self.records / '1-combined-r2-scope-report.md').is_file())
+
+    def check_restriction(self, key, value):
+        self.start()
+        self.step()
+        self.design_path({**DESIGN, key: [value]})
+        message = self.step()
+        self.assertIn('APPROVAL', message)
+        self.assertIn(value, message)
+        self.assertIn('APPROVAL', self.step())
+        self.assertIn('no reviewed final verdict', self.invoke('verify', self.change.name, ok=False))
+        self.design_path(dict(DESIGN, limits=value))
+        self.assertIn('design changed', self.step(ok=False))
+        self.assertFalse(any(self.records.glob('1-combined-*')))
+        self.assertIn('design changed', self.invoke('verify', self.change.name, ok=False))
+
+    def test_unproved_dependency_requires_an_owner_even_in_auto(self):
+        self.check_restriction('unverified', 'The required external reader accepts signed totals.')
+
+    def test_deferred_check_requires_an_owner_even_in_auto(self):
+        self.check_restriction('after_release', 'Compare the live weekly totals with the source ledger.')
 
     def test_initial_baseline_requires_specific_owner_approval(self):
         self.start()

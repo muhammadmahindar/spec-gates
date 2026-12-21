@@ -36,13 +36,15 @@ def measure(folder):
     records = []
     for path in paths:
         try:
-            records.append(json.loads(path.read_text(encoding='utf-8')))
-        except (FileNotFoundError, json.JSONDecodeError):
+            record = json.loads(path.read_text(encoding='utf-8'))
+        except (FileNotFoundError, UnicodeDecodeError, json.JSONDecodeError):
             continue
+        if isinstance(record, dict):
+            records.append(record)
     usage = [r.get('usage') or {} for r in records]
     complete = len(records) == len(paths) and all(r.get('total_cost_usd') is not None and 'output_tokens' in (r.get('usage') or {}) for r in records)
     return {'reviewer_launches': len(paths) - 1, 'complete': complete,
-            'models': sorted({m for r in records for m in r.get('modelUsage', {})}),
+            'models': sorted({m for r in records for m in (r.get('modelUsage') or {})}),
             'list_usd': round(sum(r.get('total_cost_usd') or 0 for r in records), 4),
             'inputs': sum(u.get('input_tokens', 0) for u in usage),
             'cache_read': sum(u.get('cache_read_input_tokens', 0) for u in usage),
@@ -111,9 +113,9 @@ def final_review_complete(repo, rows, size, digest):
 
 def review_record(repo, project, started=None):
     ledgers = list(repo.glob('specs/*/reviews/goldfish-runs.tsv'))
-    if not ledgers:
+    if len(ledgers) != 1:
         return None
-    ledger, = ledgers
+    ledger = ledgers[0]
     folder = ledger.parent.parent
     status_file = folder / 'status.md'
     status = status_file.read_text(encoding='utf-8') if status_file.exists() else ''
@@ -174,13 +176,19 @@ def grade(folder):
     started = meta.get('started_at')
     if started is None and (folder / 'request.txt').exists():
         started = (folder / 'request.txt').stat().st_mtime
-    reviews = review_record(repo, project, started)
-    outside = outside_scope(repo, project)
-    scores = project.checks(repo) if not outside else {'suite': 'out-of-scope', 'regression': 'unscored', 'private': {}, 'mutants': {}}
+    if meta.get('setup_failed'):
+        reviews, outside = None, None
+        scores = {'suite': 'unscored', 'regression': 'unscored', 'private': {}, 'mutants': {}}
+    else:
+        reviews = review_record(repo, project, started)
+        outside = outside_scope(repo, project)
+        scores = project.checks(repo) if not outside else {'suite': 'out-of-scope', 'regression': 'unscored', 'private': {}, 'mutants': {}}
     usage = measure(folder)
     if meta['skill'] and (not reviews or usage['reviewer_launches'] != reviews['ledger_rows']):
         usage['complete'] = False
     return {'task': meta['task'], 'seed_tree': meta.get('seed_tree'), 'skill_sha256': meta.get('skill_sha256'),
+            'profile': meta.get('profile'), 'limit': meta.get('limit'), 'idle_limit': meta.get('idle_limit'),
+            'review_limit': meta.get('review_limit'), 'stop_reason': meta.get('stop_reason'), 'cleanup_error': meta.get('cleanup_error'),
             'seconds': meta['elapsed'], 'timeout': meta['timeout'],
             'builder_exit': meta['exit'], 'skill': meta['skill'], 'outside_scope': outside,
             'usage': usage, 'reviews': reviews, **scores}

@@ -21,6 +21,7 @@ def main():
         except FileExistsError:
             continue
     else:
+        (folder / 'review-limit-reached').touch()
         sys.exit(f'Trial limit of {cap} reviewer launches reached')
     args = sys.argv[1:]
     output = args.index('--output-format') + 1

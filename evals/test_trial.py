@@ -76,6 +76,21 @@ class T(unittest.TestCase):
         result = score_tests(job, 'import unittest, library\nclass T(unittest.TestCase):\n    def test_negative(self): self.assertEqual(library.split(-6, [3]), [-6])\n')
         self.assertEqual([name for name, status in result.items() if status == 'killed'], ['loses-sign'])
 
+    def test_stopped_builder_and_missing_observer_fields_leave_partial_usage(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder / 'usage/0').mkdir(parents=True)
+            (folder / 'usage/0/usage.json').write_text(json.dumps({'usage': None, 'modelUsage': None, 'total_cost_usd': None}))
+            (folder / 'usage/1').mkdir()
+            (folder / 'usage/1/usage.json').write_text(json.dumps({'usage': {'output_tokens': 7}, 'total_cost_usd': 1.25}))
+            for reply in (b'', b'{"result":"\xe2', b'null'):
+                with self.subTest(reply=reply):
+                    (folder / 'response.json').write_bytes(reply)
+                    info = measure(folder)
+                    self.assertFalse(info['complete'])
+                    self.assertEqual((info['reviewer_launches'], info['models']), (2, []))
+                    self.assertEqual((info['outputs'], info['list_usd']), (7, 1.25))
+
     def test_usage_is_not_zero_when_a_record_is_missing(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)

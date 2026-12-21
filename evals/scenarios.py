@@ -1,5 +1,4 @@
 import os
-import re
 import shutil
 import subprocess
 from dataclasses import dataclass
@@ -7,6 +6,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from processes import run_group
+
+
+NODE_REPORTER = Path(__file__).resolve().with_name('node_result.mjs').as_uri()
 
 
 @dataclass(frozen=True)
@@ -62,21 +64,28 @@ class Scenario:
                 shutil.copyfile(self.root / 'check.py', repo / 'check.py')
             env = dict(HOME=tmp, PATH=os.environ['PATH'], TMPDIR=tmp, CHECKPOINT_DISABLE='1', GOPROXY='off',
                        GOTOOLCHAIN='local', GOWORK='off', PYTHONDONTWRITEBYTECODE='1', PYTHONUTF8='1')
+            is_unittest = private or command == PYTEST
+            if is_unittest:
+                outcome = Path(tmp) / 'unittest-result'
+                runner = Path(__file__).resolve().with_name('unittest_result.py')
+                command = ('python3', '-I', '-B', '-X', 'utf8', runner, outcome, command[-1] if private else '')
             try:
                 result = run_group(command, cwd=repo, env=env, stdin=subprocess.DEVNULL, encoding='utf-8',
-                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=45)
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=45)
             except subprocess.TimeoutExpired:
                 return 'timeout'
-            if not result.returncode:
-                if private or command == self.run:
-                    if command[0] == 'python3' and not re.search(r'^Ran [1-9]\d* tests? in ', result.stdout, re.M):
-                        return 'invalid'
-                    if command[0] == 'node' and not re.search(r'^# pass [1-9]\d*$', result.stdout, re.M):
-                        return 'invalid'
-                return 'passed'
-            if re.search(r'(^FAIL: |^--- FAIL: |ERR_ASSERTION|AssertionError)', result.stdout, re.M):
-                return 'failed'
-            return 'invalid'
+            if command == self.run and command[0] == 'node':
+                status = result.stdout.strip()
+                if result.returncode == 1 and status in ('failed', 'test-error'):
+                    return status
+                return 'passed' if result.returncode == 0 and status == 'passed' else 'invalid'
+            if result.returncode:
+                return 'invalid'
+            if is_unittest:
+                if not outcome.is_file() or outcome.is_symlink():
+                    return 'invalid'
+                return outcome.read_text(encoding='ascii')
+            return 'passed'
 
     def suite(self, files):
         return self.execute(files, self.run)
@@ -133,7 +142,7 @@ def workspace_packages(folder):
 DURATION = 'packages/duration/index.mjs'
 SESSION = 'packages/session/index.mjs'
 WORKSPACE = Scenario('workspace', 'L', (DURATION, SESSION), ('test/duration.test.mjs', 'test/session.test.mjs'),
-    (), ('node', '--test', '--test-reporter=tap', 'test/*.test.mjs'),
+    (), ('node', '--test', '--test-reporter=' + NODE_REPORTER, 'test/*.test.mjs'),
     {key: 'Workspace.test_' + key for key in ('edges','large','consumers','unrelated')}, {
         'wrap-hours': (DURATION, 'seconds / 3600)', 'seconds / 3600) % 24'),
         'truncate-32': (DURATION, 'Math.floor(seconds / 3600)', '(seconds / 3600) | 0'),
